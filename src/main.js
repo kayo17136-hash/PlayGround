@@ -1,8 +1,11 @@
 import * as THREE from '../vendor/three.module.js';
-import { WORLD, BUILDINGS, DISTRICTS } from './config.js';
+import { WORLD, BUILDINGS, DISTRICTS, HERO_DEFS, TOOL_DEFS, ABILITIES } from './config.js';
 import { clamp, damp, dampAngle, formatTime } from './utils.js';
 import { SkySystem } from './sky.js';
 import { City } from './city.js';
+import { FX } from './fx.js';
+import { Crowd } from './crowd.js';
+import { Gameplay } from './gameplay.js';
 
 const $ = id => document.getElementById(id);
 
@@ -25,6 +28,16 @@ const VIEWS = {
 };
 
 const DISTRICT_COLORS = ['#6fdcff', '#ff9fc6', '#b79bff', '#ffd166', '#7df0b0'];
+
+const TOOL_KEYS = {
+  Digit3: 'bomb',
+  Digit4: 'blackhole',
+  Digit5: 'meteor',
+  Digit6: 'quake',
+  Digit7: 'tornado',
+  Digit8: 'terrain',
+  Digit9: 'rebuild',
+};
 
 // ---------------------------------------------------------------------------
 // Free-flight camera: no orbit controls, no target, no fixed centre.
@@ -157,9 +170,12 @@ function bindJoystick(rig) {
   return joy;
 }
 
-function bindCanvasGestures(canvas, rig) {
+function bindCanvasGestures(canvas, rig, gameplay) {
   const pointers = new Map();
   let pinchPrev = 0;
+  let tap = null;
+  let hadMulti = false;
+
   const pinchDist = () => {
     const [a, b] = [...pointers.values()];
     return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
@@ -169,8 +185,21 @@ function bindCanvasGestures(canvas, rig) {
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
     try { canvas.setPointerCapture(e.pointerId); } catch { /* optional */ }
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 1) canvas.classList.add('dragging');
-    else if (pointers.size === 2) pinchPrev = pinchDist();
+    if (pointers.size === 1) {
+      canvas.classList.add('dragging');
+      hadMulti = false;
+      tap = {
+        id: e.pointerId, x: e.clientX, y: e.clientY,
+        t: performance.now(), moved: 0,
+        button: e.button, pointerType: e.pointerType,
+      };
+      if (gameplay && gameplay.tool === 'terrain') gameplay.beginTerrainDrag(e.clientX, e.clientY);
+    } else {
+      tap = null;
+      hadMulti = true;
+      if (gameplay && gameplay.terrainDrag) gameplay._endTerrainDrag();
+      if (pointers.size === 2) pinchPrev = pinchDist();
+    }
     hideHint();
     e.preventDefault();
   });
@@ -180,31 +209,52 @@ function bindCanvasGestures(canvas, rig) {
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
+    if (tap && tap.id === e.pointerId) tap.moved += Math.hypot(dx, dy);
     if (pointers.size === 1) {
-      // One finger outside the joystick rotates the camera itself.
-      rig.rotateBy(dx, dy);
+      if (gameplay && gameplay.tool === 'terrain' && gameplay.terrainDrag) {
+        gameplay.dragTerrain(e.clientX, e.clientY, dy);
+      } else if (gameplay) {
+        gameplay.rotateCamera(dx, dy);
+      } else {
+        rig.rotateBy(dx, dy);
+      }
     } else if (pointers.size >= 2) {
       // Pinch moves forward (spread) / backward (pinch together).
       const d = pinchDist();
-      rig.dollyBy((d - pinchPrev) * 0.06);
+      const delta = (d - pinchPrev) * 0.06;
       pinchPrev = d;
+      if (gameplay && gameplay.hero) gameplay.zoomBy(delta);
+      else rig.dollyBy(delta);
     }
     e.preventDefault();
   });
 
-  const end = e => {
+  const end = (e, cancelled) => {
     if (!pointers.has(e.pointerId)) return;
+    const wasOnly = pointers.size === 1;
     pointers.delete(e.pointerId);
-    if (pointers.size === 2) pinchPrev = pinchDist();
     if (pointers.size === 0) canvas.classList.remove('dragging');
+    if (pointers.size === 2) pinchPrev = pinchDist();
+    if (gameplay && gameplay.terrainDrag) gameplay._endTerrainDrag();
+    if (tap && tap.id === e.pointerId) {
+      const info = tap;
+      tap = null;
+      const leftClick = info.pointerType !== 'mouse' || info.button === 0;
+      if (!cancelled && wasOnly && !hadMulti && leftClick && info.moved < 9 && performance.now() - info.t < 420) {
+        if (gameplay) gameplay.handleTap(info.x, info.y);
+      }
+    }
+    if (pointers.size === 0) { hadMulti = false; tap = null; }
   };
-  canvas.addEventListener('pointerup', end);
-  canvas.addEventListener('pointercancel', end);
-  canvas.addEventListener('lostpointercapture', end);
+  canvas.addEventListener('pointerup', e => end(e, false));
+  canvas.addEventListener('pointercancel', e => end(e, true));
+  canvas.addEventListener('lostpointercapture', e => end(e, true));
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    rig.dollyBy(clamp(-e.deltaY, -240, 240) * 0.045);
+    const delta = clamp(-e.deltaY, -240, 240) * 0.045;
+    if (gameplay && gameplay.hero) gameplay.zoomBy(delta);
+    else rig.dollyBy(delta);
     hideHint();
   }, { passive: false });
 }
@@ -233,6 +283,13 @@ function phaseOf(hour) {
 function districtAt(x, z) {
   for (const d of DISTRICTS) if (d.test(x, z)) return d.name;
   return DISTRICTS[0].name;
+}
+
+function contrastText(hex) {
+  const raw = String(hex || '#888888').replace('#', '');
+  const n = parseInt(raw.length === 3 ? raw.replace(/(.)/g, '$1$1') : raw, 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#07162c' : '#ffffff';
 }
 
 function fatal(bootEl, msgEl, error) {
@@ -280,6 +337,320 @@ async function boot() {
     hour: 9.5, speedMult: 1, lastSpeed: 1,
     menuOpen: false, activeTab: 'tempo', orientation: 'vertical',
   };
+
+  // ---- stage 2 systems: civilians, effects, heroes and destruction tools
+  const fx = new FX(scene);
+  const crowd = new Crowd(scene, city, fx);
+  const gameplay = new Gameplay(scene, camera, renderer, city, crowd, fx, rig);
+  crowd.initAtTime(state.hour);
+
+  let toastTimer = 0;
+  function showToast(msg) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+
+  city.onCollapse = (b, opts = {}) => {
+    crowd.onBuildingCollapse(b, opts);
+    const gy = city.heightAt(b.x, b.z);
+    fx.dustPuff(b.x, gy + 0.3, b.z, 18, { radius: b.size * 0.55, life: 2.4, speed: 4.8, up: 3.2, color: 0xd8cbb8 });
+    fx.spawnRing(b.x, gy + 0.18, b.z, { r0: 1.2, r1: b.size * 0.95, dur: 0.95, color: 0xffc27a });
+    fx.shake(0.62, 0.75);
+    showToast(`${b.name} desabou!`);
+  };
+
+  // ---- HUD element references
+  const menu = $('menu');
+  const menuBtn = $('menuBtn'), orientBtn = $('orientBtn');
+  const heroGrid = $('heroGrid'), toolGrid = $('toolGrid');
+  const abilityList = $('abilityList'), abilityDock = $('abilityDock');
+  const actionDock = $('actionDock'), heroExitBtn = $('heroExitBtn');
+  const npcCard = $('npcCard'), statusPill = $('statusPill');
+  const civilList = $('civilList'), civilFilters = $('civilFilters'), civilCountPill = $('civilCountPill');
+
+  // ---- toast/NPC card helpers
+  let lastCardStatus = '';
+  function showNpcCard(npc) {
+    if (!npc) {
+      npcCard.hidden = true;
+      lastCardStatus = '';
+      return;
+    }
+    const info = crowd.getInfo(npc);
+    const controlled = !!npc.controlled;
+    lastCardStatus = info.status;
+    npcCard.hidden = false;
+    npcCard.innerHTML = `
+      <div class="npc-head">
+        <span class="npc-avatar" style="--shirt:${info.shirt}">${info.jobIcon}</span>
+        <div class="npc-title"><b>${info.name}</b><small>${info.age} anos · ${info.job}</small></div>
+        <button type="button" class="npc-close" data-act="close" aria-label="Fechar ficha">×</button>
+      </div>
+      <div class="npc-badges">
+        <span class="npc-badge job" style="background:${info.jobColor};color:${contrastText(info.jobColor)}">${info.jobIcon} ${info.job}</span>
+        <span class="npc-badge">${info.shift}</span>
+      </div>
+      <dl class="npc-rows">
+        <div><dt>Moradia</dt><dd>${info.home}</dd></div>
+        <div><dt>Trabalho</dt><dd>${info.work}</dd></div>
+        <div><dt>Status</dt><dd id="npcStatus">${info.status}</dd></div>
+      </dl>
+      <p class="npc-routine"><b>Rotina</b>${info.routine}</p>
+      <div class="npc-actions">
+        <button type="button" class="primary" data-act="control" ${controlled ? 'disabled' : ''}>${controlled ? 'Sob seu controle' : '✦ Controlar civil'}</button>
+        <button type="button" data-act="mark" ${npc.mode === 'home' ? 'disabled' : ''}>◎ Marcar</button>
+      </div>`;
+  }
+
+  npcCard.addEventListener('click', e => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const npc = gameplay.selectedNpc;
+    if (btn.dataset.act === 'close') { gameplay.clearSelection(); return; }
+    if (!npc) { npcCard.hidden = true; return; }
+    if (btn.dataset.act === 'control') {
+      const ok = gameplay.possessNpc(npc.index);
+      if (ok) {
+        closeMenu();
+        showToast(`Controlar: ${npc.name}`);
+      } else showToast('Não foi possível controlar este civil agora');
+    } else if (btn.dataset.act === 'mark') {
+      if (npc.mode === 'home') { showToast('Este civil está em casa'); return; }
+      crowd.setHighlight(npc.index);
+      showToast(`${npc.name} marcado no mapa`);
+    }
+  });
+
+  // ---- stage 2 UI: heroes, abilities, tools
+  heroGrid.innerHTML = Object.values(HERO_DEFS).map(d => `
+    <button type="button" class="hero-btn" data-hero="${d.id}" style="--item-color:${d.color}" title="${d.label} — ${d.sub}">
+      <span class="h-ico" aria-hidden="true">${d.icon}</span>
+      <span class="h-txt"><b>${d.label}</b><small>${d.sub}</small></span>
+    </button>`).join('');
+
+  toolGrid.innerHTML = TOOL_DEFS.map(d => `
+    <button type="button" class="tool-btn" data-tool="${d.id}" style="--item-color:${d.color}" title="${d.label} — ${d.hint}">
+      <span class="t-ico" aria-hidden="true">${d.icon}</span>
+      <span class="t-txt"><b>${d.label}</b><small>${d.instant ? 'Ação imediata' : d.terrain ? 'Arraste no mapa' : 'Toque no mapa'}</small></span>
+    </button>`).join('');
+
+  function updateStatusPill() {
+    const id = gameplay.tool;
+    const def = id ? TOOL_DEFS.find(t => t.id === id) : null;
+    if (!def) { statusPill.hidden = true; return; }
+    statusPill.hidden = false;
+    statusPill.style.setProperty('--tool-color', def.color);
+    $('statusIco').textContent = def.icon;
+    $('statusName').textContent = def.label;
+    $('statusHint').textContent = def.hint;
+  }
+
+  function refreshToolUI() {
+    const active = gameplay.tool;
+    toolGrid.querySelectorAll('.tool-btn').forEach(btn => btn.classList.toggle('on', btn.dataset.tool === active));
+    updateStatusPill();
+  }
+
+  function refreshAbilityCooldowns() {
+    const h = gameplay.hero;
+    if (!h) return;
+    const defs = ABILITIES[h.kind] || [];
+    for (let i = 0; i < defs.length; i++) {
+      const st = gameplay.getAbilityState(i);
+      if (!st) continue;
+      const rem = st.remaining;
+      const cooling = rem > 0.05;
+      const cdDeg = Math.min(360, (rem / Math.max(0.01, st.total)) * 360);
+      abilityDock.querySelectorAll(`[data-ability="${i}"]`).forEach(el => {
+        el.classList.toggle('cooling', cooling);
+        el.style.setProperty('--cd', `${cooling ? cdDeg : 0}deg`);
+        const cd = el.querySelector('.ab-cd');
+        if (cd) cd.textContent = cooling ? (rem >= 1 ? String(Math.ceil(rem)) : rem.toFixed(1)) : '';
+      });
+      abilityList.querySelectorAll(`[data-ability="${i}"]`).forEach(el => {
+        el.classList.toggle('cooling', cooling);
+        const small = el.querySelector('.ar-txt small');
+        if (small) small.textContent = cooling ? `Recarregando · ${rem.toFixed(1)}s` : 'Pronta';
+      });
+    }
+  }
+
+  function refreshHeroUI() {
+    const kind = gameplay.hero ? gameplay.hero.kind : 'camera';
+    const def = HERO_DEFS[kind] || HERO_DEFS.camera;
+    heroGrid.querySelectorAll('.hero-btn').forEach(btn => btn.classList.toggle('on', btn.dataset.hero === kind));
+    $('heroPill').textContent = gameplay.hero ? def.label : 'Câmera livre';
+    heroExitBtn.hidden = !gameplay.hero;
+    if (gameplay.hero) {
+      hideHint();
+      actionDock.hidden = false;
+      actionDock.style.setProperty('--hero-color', def.color);
+      $('dockHeroIcon').textContent = def.icon;
+      $('dockHeroName').textContent = def.label;
+      const defs = ABILITIES[kind] || [];
+      abilityDock.innerHTML = defs.map((ab, i) => `
+        <button type="button" class="ability-btn" data-ability="${i}" title="${ab.name} (${i + 1})" aria-label="${ab.name}">
+          <span class="ab-ico" aria-hidden="true">${ab.icon}</span>
+          <span class="ab-key">${i + 1}</span>
+          <span class="ab-cd"></span>
+        </button>`).join('');
+      abilityList.innerHTML = defs.map((ab, i) => `
+        <button type="button" class="ability-row" data-ability="${i}" style="--hero-color:${def.color}">
+          <span class="ar-ico" aria-hidden="true">${ab.icon}</span>
+          <span class="ar-txt"><b>${ab.name}</b><small>Pronta</small></span>
+          <span class="ar-kbd">${i + 1}</span>
+        </button>`).join('');
+      $('abilityPill').textContent = def.label;
+      npcCard.hidden = true;
+    } else {
+      actionDock.hidden = true;
+      abilityDock.innerHTML = '';
+      abilityList.innerHTML = '<p class="ability-empty">Escolha um personagem acima. Também é possível tocar em um civil na cidade ou na lista para controlá-lo.</p>';
+      $('abilityPill').textContent = '—';
+    }
+    refreshAbilityCooldowns();
+  }
+
+  function useAbilityFromUI(idx) {
+    if (!gameplay.hero) { showToast('Escolha um personagem primeiro'); return; }
+    if (gameplay.useAbility(idx)) { refreshAbilityCooldowns(); return; }
+    const st = gameplay.getAbilityState(idx);
+    if (st && st.remaining > 0.05) showToast(`${st.def.name}: recarregando (${st.remaining.toFixed(1)}s)`);
+  }
+
+  abilityDock.addEventListener('click', e => {
+    const btn = e.target.closest('[data-ability]');
+    if (btn) useAbilityFromUI(Number(btn.dataset.ability));
+  });
+  abilityList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-ability]');
+    if (btn) useAbilityFromUI(Number(btn.dataset.ability));
+  });
+
+  heroGrid.addEventListener('click', e => {
+    const btn = e.target.closest('.hero-btn');
+    if (!btn) return;
+    const kind = btn.dataset.hero;
+    if (kind === 'camera') {
+      gameplay.exitHero(true);
+      gameplay.clearSelection();
+    } else {
+      gameplay.setHero(kind);
+    }
+    refreshHeroUI();
+    if (kind === 'camera' || gameplay.hero) closeMenu();
+  });
+
+  heroExitBtn.addEventListener('click', () => {
+    gameplay.exitHero(true);
+    gameplay.clearSelection();
+  });
+
+  toolGrid.addEventListener('click', e => {
+    const btn = e.target.closest('.tool-btn');
+    if (!btn) return;
+    const id = btn.dataset.tool;
+    const def = TOOL_DEFS.find(t => t.id === id);
+    gameplay.selectTool(id);
+    refreshToolUI();
+    closeMenu();
+    if (def && !def.instant && gameplay.tool === id) showToast(def.hint);
+  });
+
+  $('toolCancel').addEventListener('click', () => {
+    gameplay.setTool(null);
+    refreshToolUI();
+  });
+
+  gameplay.onHeroChange = () => refreshHeroUI();
+  gameplay.onToolChange = () => { if (gameplay.tool) hideHint(); refreshToolUI(); };
+  gameplay.onInspect = npc => showNpcCard(npc);
+  gameplay.onToast = msg => showToast(msg);
+
+  // ---- stage 2 UI: resident roster
+  const civilRows = [];
+  for (const npc of crowd.npcs) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'civil-row';
+    row.dataset.npc = String(npc.index);
+    row.innerHTML = `
+      <i class="cr-dot" style="background:${npc.shirt}"></i>
+      <span class="cr-main"><b>${npc.name}</b><small>${npc.jobIcon} ${npc.job} · ${npc._home.name}</small></span>
+      <span class="cr-status">—</span>`;
+    civilRows.push(row);
+    civilList.append(row);
+  }
+  let civilFilter = 'all';
+
+  function shortStatus(npc) {
+    if (npc.controlled) return 'Você';
+    if (npc.mode === 'home') return 'Em casa';
+    if (npc.mode === 'work') return 'Trabalho';
+    if (npc.mode === 'ragdoll') return 'Atordoado';
+    if (npc.mode === 'leisure_idle') return 'Lazer';
+    if (npc.mode === 'walk') {
+      if (npc.walk?.dest === 'work') return '→ Trabalho';
+      if (npc.walk?.dest === 'home') return '→ Casa';
+      return 'Passeando';
+    }
+    return 'Na cidade';
+  }
+
+  function updateCivilList() {
+    let shown = 0;
+    for (const row of civilRows) {
+      const npc = crowd.npcs[Number(row.dataset.npc)];
+      const cat = npc.controlled ? 'controlled' : npc.mode === 'home' ? 'home' : npc.mode === 'work' ? 'work' : 'street';
+      const match = civilFilter === 'all' ||
+        (civilFilter === 'street' && (cat === 'street' || cat === 'controlled')) ||
+        civilFilter === cat;
+      row.hidden = !match;
+      if (!match) continue;
+      shown++;
+      row.classList.toggle('ragdoll', npc.mode === 'ragdoll');
+      row.classList.toggle('working', npc.mode === 'work');
+      row.classList.toggle('controlled', npc.controlled);
+      row.classList.toggle('on', gameplay.selectedNpc === npc);
+      const st = row.querySelector('.cr-status');
+      const txt = shortStatus(npc);
+      if (st.textContent !== txt) st.textContent = txt;
+    }
+    civilCountPill.textContent = `${crowd.getVisibleCount()}/${WORLD.npcCount} na cidade`;
+    civilList.dataset.shown = String(shown);
+  }
+
+  civilFilters.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-filter]');
+    if (!btn) return;
+    civilFilter = btn.dataset.filter;
+    civilFilters.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    updateCivilList();
+  });
+
+  civilList.addEventListener('click', e => {
+    const row = e.target.closest('.civil-row');
+    if (!row) return;
+    const npc = crowd.npcs[Number(row.dataset.npc)];
+    if (!npc) return;
+    gameplay.selectNpc(npc);
+    closeMenu();
+  });
+
+  // ---- city stats
+  const statCivis = $('statCivis'), statBuildings = $('statBuildings');
+  const statDestroyed = $('statDestroyed'), statDebris = $('statDebris');
+  function updateCityStats() {
+    const destroyed = city.buildings.reduce((n, b) => n + (b.active ? 0 : 1), 0);
+    statCivis.textContent = `${crowd.getVisibleCount()}/${WORLD.npcCount}`;
+    statBuildings.textContent = `${city.buildings.length - destroyed}`;
+    statDestroyed.textContent = `${destroyed}`;
+    statDebris.textContent = `${city.debrisActive}/${WORLD.maxDebris}`;
+  }
 
   // ---- time of day
   const timeSlider = $('timeSlider');
@@ -331,9 +702,6 @@ async function boot() {
   });
 
   // ---- menu
-  const menu = $('menu');
-  const menuBtn = $('menuBtn'), orientBtn = $('orientBtn');
-
   function renderMenu() {
     menu.classList.toggle('collapsed', !state.menuOpen);
     menu.classList.toggle('vertical', state.orientation === 'vertical');
@@ -350,14 +718,27 @@ async function boot() {
     orientBtn.classList.toggle('on', state.orientation === 'horizontal');
   }
 
+  function closeMenu() {
+    if (!state.menuOpen) return;
+    state.menuOpen = false;
+    renderMenu();
+  }
+
   document.querySelectorAll('#menuTabs .tab').forEach(tab => {
     tab.addEventListener('click', () => {
       if (state.menuOpen && state.activeTab === tab.dataset.tab) state.menuOpen = false;
       else { state.activeTab = tab.dataset.tab; state.menuOpen = true; }
       renderMenu();
+      if (state.menuOpen && state.activeTab === 'civis') updateCivilList();
+      if (state.menuOpen && state.activeTab === 'cidade') updateCityStats();
     });
   });
-  menuBtn.addEventListener('click', () => { state.menuOpen = !state.menuOpen; renderMenu(); });
+  menuBtn.addEventListener('click', () => {
+    state.menuOpen = !state.menuOpen;
+    renderMenu();
+    if (state.menuOpen && state.activeTab === 'civis') updateCivilList();
+    if (state.menuOpen && state.activeTab === 'cidade') updateCityStats();
+  });
   orientBtn.addEventListener('click', () => {
     state.orientation = state.orientation === 'vertical' ? 'horizontal' : 'vertical';
     renderMenu();
@@ -365,14 +746,20 @@ async function boot() {
 
   // ---- camera panel
   document.querySelectorAll('[data-view]').forEach(btn => {
-    btn.addEventListener('click', () => rig.applyView(btn.dataset.view));
+    btn.addEventListener('click', () => {
+      if (gameplay.hero) { gameplay.exitHero(false); gameplay.clearSelection(); }
+      rig.applyView(btn.dataset.view);
+    });
   });
   const moveSpeed = $('moveSpeed'), moveSpeedOut = $('moveSpeedOut');
   const refreshSpeedOut = () => { moveSpeedOut.textContent = Number(moveSpeed.value).toFixed(1).replace('.', ',') + '×'; };
   moveSpeed.addEventListener('input', () => { rig.speed = Number(moveSpeed.value); refreshSpeedOut(); });
   refreshSpeedOut();
 
-  $('homeBtn').addEventListener('click', () => rig.applyView('home'));
+  $('homeBtn').addEventListener('click', () => {
+    if (gameplay.hero) { gameplay.exitHero(false); gameplay.clearSelection(); }
+    rig.applyView('home');
+  });
 
   // ---- city panel
   $('statBlocks').textContent = city.stats.blocks.toLocaleString('pt-BR');
@@ -385,10 +772,19 @@ async function boot() {
     li.append(dot, document.createTextNode(d.name));
     legend.append(li);
   });
+  $('cityRebuildBtn').addEventListener('click', () => {
+    gameplay.selectTool('rebuild');
+    updateCityStats();
+    closeMenu();
+  });
+  $('cityQuakeBtn').addEventListener('click', () => {
+    gameplay.selectTool('quake');
+    closeMenu();
+  });
 
   // ---- input
   const joy = bindJoystick(rig);
-  bindCanvasGestures(canvas, rig);
+  bindCanvasGestures(canvas, rig, gameplay);
   const keys = new Set();
   const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
@@ -404,11 +800,33 @@ async function boot() {
       e.preventDefault();
       return;
     }
-    if (e.code === 'Space') {
+    if (e.code === 'Digit1' || e.code === 'Digit2') {
+      if (gameplay.hero) {
+        useAbilityFromUI(Number(e.code.slice(-1)) - 1);
+        e.preventDefault();
+      }
+      return;
+    }
+    if (TOOL_KEYS[e.code]) {
+      const id = TOOL_KEYS[e.code];
+      const def = TOOL_DEFS.find(t => t.id === id);
+      gameplay.selectTool(id);
+      refreshToolUI();
+      if (def && !def.instant && gameplay.tool === id) showToast(def.hint);
+      hideHint();
+      e.preventDefault();
+      return;
+    }
+    if (e.code === 'Escape' && gameplay.hero) {
+      gameplay.exitHero(true);
+      gameplay.clearSelection();
+      e.preventDefault();
+    } else if (e.code === 'Space') {
       e.preventDefault();
       setSpeed(state.speedMult === 0 ? state.lastSpeed : 0);
       refreshClock(true);
     } else if (e.code === 'KeyR') {
+      if (gameplay.hero) { gameplay.exitHero(false); gameplay.clearSelection(); }
       rig.applyView('home');
     } else if (e.code === 'KeyM') {
       state.orientation = state.orientation === 'vertical' ? 'horizontal' : 'vertical';
@@ -439,6 +857,10 @@ async function boot() {
   setSpeed(state.speedMult);
   refreshClock(true);
   renderMenu();
+  refreshHeroUI();
+  refreshToolUI();
+  updateCivilList();
+  updateCityStats();
 
   // ---- main loop
   const fpsChip = $('fpsChip'), districtLabel = $('districtLabel');
@@ -446,6 +868,7 @@ async function boot() {
   let last = 0, elapsed = 0, frames = 0, fpsTimer = 0, uiTimer = 0, firstFrame = true;
   let lastDistrict = '', lastFpsText = '', lastDrawText = '';
   const fpsSamples = [];
+  const shakeVec = new THREE.Vector3();
 
   function frame(now) {
     requestAnimationFrame(frame);
@@ -461,7 +884,17 @@ async function boot() {
       if (state.hour >= 24) state.hour -= 24;
     }
 
-    rig.update(dt, joy, keys);
+    if (gameplay.hero) rig.moving = 0;
+    else rig.update(dt, joy, keys);
+    gameplay.update(dt, elapsed, state.hour, joy, keys);
+
+    // Camera shake is added after whichever camera controller ran this frame;
+    // the pose is recomputed on the next frame so it never drifts.
+    const shake = fx.getShakeOffset(shakeVec);
+    camera.position.x += shake.x;
+    camera.position.y += shake.y;
+    camera.position.z += shake.z;
+
     // Clouds sit at y 50–95 m; hide them when the camera climbs into / above the cloud layer
     // (aerial and overview presets) so they never blot out the city.
     sky.clouds.visible = camera.position.y < 46;
@@ -498,15 +931,33 @@ async function boot() {
         const m = Math.round(state.hour * 60);
         if (timeSlider.value !== String(m)) timeSlider.value = String(m);
       }
-      const d = districtAt(rig.pos.x, rig.pos.z);
+      const px = gameplay.hero ? gameplay.hero.x : rig.pos.x;
+      const pz = gameplay.hero ? gameplay.hero.z : rig.pos.z;
+      const d = districtAt(px, pz);
       if (d !== lastDistrict) { lastDistrict = d; districtLabel.textContent = d; }
       const draws = String(renderer.info.render.calls);
       if (draws !== lastDrawText) { lastDrawText = draws; drawChip.textContent = draws; }
+      refreshAbilityCooldowns();
+      updateCityStats();
+      if (state.menuOpen && state.activeTab === 'civis') updateCivilList();
+      const sel = gameplay.selectedNpc;
+      if (sel && !npcCard.hidden) {
+        const st = crowd.status(sel);
+        if (st !== lastCardStatus) {
+          lastCardStatus = st;
+          const el = $('npcStatus');
+          if (el) el.textContent = st;
+        }
+      }
     }
   }
 
   // Expose for debugging and automated checks.
-  window.TOKYO = { THREE, renderer, scene, camera, rig, city, sky, state, joy, setSpeed, renderMenu, VIEWS, CAMERA, get elapsed() { return elapsed; } };
+  window.TOKYO = {
+    THREE, renderer, scene, camera, rig, city, sky, state, joy, setSpeed, renderMenu, VIEWS, CAMERA,
+    fx, crowd, gameplay, showToast,
+    get elapsed() { return elapsed; },
+  };
   requestAnimationFrame(frame);
 }
 

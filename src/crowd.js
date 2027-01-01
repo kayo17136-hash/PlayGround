@@ -70,9 +70,9 @@ export class Crowd {
     this.partMeshes = [this.torsoMesh, this.headMesh, this.hairMesh, this.legLMesh, this.legRMesh, this.armLMesh, this.armRMesh, this.shadowMesh];
     for (const m of this.partMeshes) {
       for (let i = 0; i < n; i++) m.setMatrixAt(i, ZERO);
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.instanceMatrix.needsUpdate = true;
     }
-    this.headMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
 
   _createNpcs() {
@@ -80,7 +80,7 @@ export class Crowd {
     const workSlotCount = {};
     residents.forEach((r, i) => {
       const sched = scheduleFor(r.shift);
-      const homeB = BUILDINGS[r.homeId], workB = BUILDINGS[r.workId];
+      const homeB = this.city.buildings[r.homeId], workB = this.city.buildings[r.workId];
       workSlotCount[r.workId] = (workSlotCount[r.workId] || 0) + 1;
       const npc = {
         ...r, index: i, sched,
@@ -331,6 +331,43 @@ export class Crowd {
     return hits;
   }
 
+  // Continuous radial force field used by black holes and tornadoes. Anyone
+  // caught by the field is thrown into a stylized ragdoll and then pulled /
+  // swirled around the core without ever being permanently removed.
+  forceField(cx, cz, radius, dt, opts = {}) {
+    const strength = opts.strength ?? 20;
+    const swirl = opts.swirl ?? 8;
+    const lift = opts.lift ?? 0;
+    const minRadius = opts.minRadius ?? 1.0;
+    const ragdollRadius = opts.ragdollRadius ?? radius;
+    const hits = [];
+    for (const npc of this.npcs) {
+      if (npc.controlled || npc.mode === 'home') continue;
+      let dx = cx - npc.pos.x, dz = cz - npc.pos.z;
+      let d = Math.hypot(dx, dz);
+      if (d > radius) continue;
+      if (npc.mode !== 'ragdoll') {
+        if (d > ragdollRadius) continue;
+        const nx = dx / (d || 1), nz = dz / (d || 1);
+        if (!this.ragdollize(npc, nx * strength * 0.5, opts.up ?? 3.6, nz * strength * 0.5, opts)) continue;
+        hits.push(npc);
+        dx = cx - npc.pos.x; dz = cz - npc.pos.z; d = Math.hypot(dx, dz);
+      }
+      if (npc.mode !== 'ragdoll' || !npc.rag) continue;
+      const r = npc.rag;
+      const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+      r.vx += (nx * strength - nz * swirl) * dt;
+      r.vz += (nz * strength + nx * swirl) * dt;
+      if (lift) r.vy += lift * dt;
+      if (opts.keepAlive) r.rest = Math.min(r.rest, 0.2);
+      if (d < minRadius) {
+        npc.pos.x -= nx * (minRadius - d);
+        npc.pos.z -= nz * (minRadius - d);
+      }
+    }
+    return hits;
+  }
+
   // Nearest hit position to a point, including NPCs standing inside buildings.
   nearestHittable(x, z, radius) {
     let best = null, bd = radius;
@@ -354,8 +391,11 @@ export class Crowd {
     const npc = this.npcs[npcId];
     if (!npc) return null;
     if (npc.mode === 'ragdoll') this.recoverRagdoll(npc);
-    if (npc.mode === 'home') {
-      const n = this.city.nav.nodes[npc._home.doorNodeId] || this.city.nav.nodes[this.nearestNodeId(npc)];
+    if (npc.mode === 'home' || npc.mode === 'work') {
+      // Step outside so the player starts the situation on the street, never
+      // boxed inside a hollow building shell.
+      const b = npc.mode === 'work' ? npc._work : npc._home;
+      const n = this.city.nav.nodes[b.doorNodeId] || this.city.nav.nodes[this.nearestNodeId(npc)];
       npc.pos.x = n.x; npc.pos.z = n.z; npc.mode = 'leisure_idle'; npc.want = null;
     }
     npc.controlled = true; npc.walk = null; npc.mode = 'controlled'; npc.rag = null; npc.hiddenDrawn = false;
@@ -423,6 +463,9 @@ export class Crowd {
       npc.pos.x += r.vx * dt; npc.pos.y += r.vy * dt; npc.pos.z += r.vz * dt;
       if (npc.pos.y < ground) {
         npc.pos.y = ground;
+        if (r.vy < -2.2 && this.fx && this.fx.dustPuff) {
+          this.fx.dustPuff(npc.pos.x, ground - 0.28, npc.pos.z, 2, { radius: 0.4, life: 0.55, speed: 1.4, up: 0.8 });
+        }
         if (r.vy < 0) r.vy = -r.vy * 0.36;
         r.vx *= 0.7; r.vz *= 0.7; r.ang.multiplyScalar(0.66);
         if (Math.abs(r.vy) < 1.1 && Math.hypot(r.vx, r.vz) < 0.8) r.rest += dt; else r.rest = 0;
@@ -569,7 +612,7 @@ export class Crowd {
     if (npc.mode === 'walk') {
       if (npc.walk?.dest === 'work') return `A caminho do trabalho · ${npc._work.name}`;
       if (npc.walk?.dest === 'home') return `Voltando para casa · ${npc._home.name}`;
-      return npc.leisurePoi >= 0 ? 'Passeando pela cidade' : 'Indo para a praça';
+      return 'Passeando pela cidade';
     }
     if (npc.mode === 'leisure_idle') return 'Aproveitando o tempo livre';
     return 'Na cidade';
