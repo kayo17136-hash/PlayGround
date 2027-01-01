@@ -37,6 +37,7 @@ export class City {
     this.onCollapse = null;
     this.onExplosion = null;
     this.stats = { blocks: 0, windows: 0, buildings: 0 };
+    this.signParts = [];
 
     this.initTerrain();
     this.initAtlas();
@@ -102,24 +103,42 @@ export class City {
     this.terrain.renderOrder = -1;
     this.scene.add(this.terrain);
 
-    // Thick map block: 25 m slab + 5.2 m rim so craters can go down to -4.6 m.
-    const SLAB_TOP = -5.2, THICK = 25;
-    const sideMat = new THREE.MeshStandardMaterial({ color: 0x2e3448, roughness: 1 });
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(140, THICK, 140), sideMat);
-    slab.position.y = SLAB_TOP - THICK / 2;
-    this.scene.add(slab);
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0x697286, roughness: 1 });
-    const rimH = 5.2;
-    const mkRim = (w, d, x, z) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, rimH, d), rimMat);
-      m.position.set(x, SLAB_TOP + rimH / 2, z);
-      this.scene.add(m);
-    };
-    mkRim(140, 1.6, 0, 69.2);
-    mkRim(140, 1.6, 0, -69.2);
-    mkRim(1.6, 140, 69.2, 0);
-    mkRim(1.6, 140, -69.2, 0);
-    this.slab = slab;
+    // Block sides only: one vertical quad per side (two triangles), no horizontal
+    // top/bottom faces, so nothing is coplanar with the terrain, roads or
+    // sidewalks (which are painted on the terrain). A tiny strip texture keeps
+    // the original two-tone rim/slab colours while avoiding stacked side panels.
+    // Every wall ends exactly at the 140 x 140 footprint limit.
+    const THICK = WORLD.thickness;
+    const RIM_H = 5.2;
+    const H = WORLD.half;
+    const rows = Math.round((THICK + RIM_H) * 10);       // 302 rows
+    const split = Math.round(THICK * 10);                // 25 m dark slab below, 5.2 m rim above
+    const sidePixels = new Uint8Array(rows * 4);
+    for (let i = 0; i < rows; i++) {
+      const topBand = i >= split;
+      sidePixels[i * 4] = topBand ? 105 : 46;
+      sidePixels[i * 4 + 1] = topBand ? 114 : 52;
+      sidePixels[i * 4 + 2] = topBand ? 134 : 72;
+      sidePixels[i * 4 + 3] = 255;
+    }
+    const sideTex = new THREE.DataTexture(sidePixels, 1, rows, THREE.RGBAFormat);
+    sideTex.colorSpace = THREE.SRGBColorSpace;
+    sideTex.magFilter = THREE.NearestFilter;
+    sideTex.minFilter = THREE.NearestFilter;
+    sideTex.generateMipmaps = false;
+    sideTex.needsUpdate = true;
+    const sideGeo = new GeoBuilder(false);
+    const y0 = -(RIM_H + THICK), y1 = 0;
+    sideGeo.quad([-H, y0, H], [H, y0, H], [H, y1, H], [-H, y1, H], [0, 0, 1]);
+    sideGeo.quad([H, y0, -H], [-H, y0, -H], [-H, y1, -H], [H, y1, -H], [0, 0, -1]);
+    sideGeo.quad([H, y0, H], [H, y0, -H], [H, y1, -H], [H, y1, H], [1, 0, 0]);
+    sideGeo.quad([-H, y0, -H], [-H, y0, H], [-H, y1, H], [-H, y1, -H], [-1, 0, 0]);
+    const sideMat = new THREE.MeshStandardMaterial({ map: sideTex, roughness: 1 });
+    const blockSides = new THREE.Mesh(sideGeo.build(), sideMat);
+    blockSides.name = 'BlockSides';
+    this.scene.add(blockSides);
+    this.blockSides = blockSides;
+    this.slab = blockSides; // backward-compatible alias
   }
 
   heightAt(x, z) {
@@ -458,12 +477,11 @@ export class City {
       this.addBlock(b, -s * 0.27, roofTop + 1.0, s * 0.12, 0.42, 1.8, 0.25, '#f24b4b', 'detail');
       this.addBlock(b, -s * 0.27, roofTop + 1.0, s * 0.12, 1.5, 0.42, 0.25, '#f24b4b', 'detail');
     }
-    const signMesh = new THREE.Mesh(signGeo.build(), this.signMat);
-    signMesh.position.set(b.x, 0, b.z);
-    signMesh.rotation.y = b.yaw;
-    signMesh.renderOrder = 1;
-    this.scene.add(signMesh);
-    b.signMesh = signMesh;
+    const signGeometry = signGeo.build();
+    // Bake the building transform so every sign/plaque can share one material
+    // and one merged draw call (still tracked per building for collapse/rebuild).
+    signGeometry.applyMatrix4(b.matrix);
+    this.signParts.push({ geo: signGeometry, building: b });
 
     // ---- wall colliders (door stays open)
     b.colliders = [
@@ -593,8 +611,63 @@ export class City {
     return slots;
   }
 
+  finalizeSigns(scene) {
+    const parts = this.signParts;
+    let total = 0;
+    for (const part of parts) {
+      let g = part.geo;
+      if (g.index) { const ng = g.toNonIndexed(); g.dispose(); g = ng; part.geo = g; }
+      total += g.attributes.position.count;
+    }
+    const pos = new Float32Array(total * 3);
+    const nor = new Float32Array(total * 3);
+    const uv = new Float32Array(total * 2);
+    let offset = 0;
+    for (const part of parts) {
+      const g = part.geo;
+      const count = g.attributes.position.count;
+      const p = g.attributes.position.array;
+      pos.set(p, offset * 3);
+      nor.set(g.attributes.normal.array, offset * 3);
+      uv.set(g.attributes.uv.array, offset * 2);
+      if (part.building) {
+        const b = part.building;
+        b.signRange = { start: offset, count };
+        b.signPositions = p.slice();
+        b.signVisible = true;
+      }
+      offset += count;
+      g.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.computeBoundingSphere();
+    this.signMesh = new THREE.Mesh(geo, this.signMat);
+    this.signMesh.name = 'BuildingSigns';
+    this.signMesh.frustumCulled = false;
+    this.signMesh.renderOrder = 1;
+    scene.add(this.signMesh);
+    this.signParts = [];
+  }
+
+  setSignVisible(b, visible) {
+    if (!this.signMesh || !b.signRange || b.signVisible === visible) return;
+    b.signVisible = visible;
+    const attr = this.signMesh.geometry.attributes.position;
+    const arr = attr.array;
+    const start = b.signRange.start * 3;
+    const end = (b.signRange.start + b.signRange.count) * 3;
+    if (visible) arr.set(b.signPositions, start);
+    else arr.fill(0, start, end);
+    attr.needsUpdate = true;
+  }
+
   // ---------------------------------------------------------------- instances
   finalizeInstances(scene) {
+    this.finalizeSigns(scene);
+
     const blockGeo = new THREE.BoxGeometry(1, 1, 1);
     const blockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.03 });
     this.blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, this.blocks.length);
@@ -734,7 +807,7 @@ export class City {
       const l = this.lightRecs[lid];
       l.hidden = true; this.lightMesh.setMatrixAt(lid, ZERO);
     }
-    b.signMesh.visible = false;
+    this.setSignVisible(b, false);
     this.blockMesh.instanceMatrix.needsUpdate = true;
     this.windowMesh.instanceMatrix.needsUpdate = true;
     this.lightMesh.instanceMatrix.needsUpdate = true;
@@ -836,7 +909,7 @@ export class City {
     }
     for (const b of this.buildings) {
       b.active = true; b.collapsed = false; b.removed = 0;
-      b.signMesh.visible = true;
+      this.setSignVisible(b, true);
       for (const wid of b.windowIds) {
         const w = this.windows[wid];
         if (w.hidden || this.windowMesh.getMatrixAt === undefined) {

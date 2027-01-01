@@ -281,7 +281,7 @@ async function boot() {
   const canvas = $('scene');
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: false, powerPreference: 'high-performance' });
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance' });
   } catch (error) {
     fatal(bootEl, bootMsg, error);
     return;

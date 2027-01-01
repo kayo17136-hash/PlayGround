@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { WORLD, } from './config.js';
+import { WORLD, BUILDINGS } from './config.js';
 import { clamp, lerp, smoothstep, TAU } from './utils.js';
 
 const skyVert = /* glsl */`
@@ -49,6 +49,44 @@ const skyFrag = /* glsl */`
   }
 `;
 
+const CLOUD_LIMIT = 65;
+const CLOUD_SPAN = CLOUD_LIMIT * 2;
+const CLOUD_BOTTOM_FACTOR = 0.93; // deepest cloud blob below its anchor (per unit scale)
+const CLOUD_BOB = 0.5;
+
+// Tallest solid structure in the city (currently the Mirai tower mast). Keeping
+// the calculation tied to the building specs makes the cloud floor robust.
+function tallestStructureTop() {
+  let top = 0;
+  for (const b of BUILDINGS) {
+    const h = b.groundH + (b.floors - 1) * b.upperH;
+    const roofTop = h + 0.42;
+    let t = roofTop + 0.4; // parapet
+    if (b.type === 'skyscraper') t = Math.max(t, roofTop + 5.4 + 0.31, roofTop + 3.0 + 2.2);
+    else if (b.type === 'apartment' || b.type === 'apartment2') t = Math.max(t, roofTop + 1.1 + 1.0);
+    else {
+      t = Math.max(t, roofTop + 0.45 + 0.425);
+      if (b.floors >= 3) t = Math.max(t, roofTop + 0.4 + 0.375);
+      if (b.type === 'house') t = Math.max(t, roofTop + 0.48 + 0.45);
+    }
+    if (b.billboard) {
+      const bw = Math.min(b.size * 0.9, b.type === 'skyscraper' ? 9.8 : 8.6);
+      t = Math.max(t, h + 1.5 + bw / 4);
+    }
+    if (b.type === 'hospital') t = Math.max(t, roofTop + 1.0 + 0.9);
+    top = Math.max(top, t);
+  }
+  return top;
+}
+const TALLEST_TOP = tallestStructureTop();
+const CLOUD_CLEARANCE = TALLEST_TOP + 1.0;
+
+function wrapCloudAxis(v) {
+  if (v > CLOUD_LIMIT) return -CLOUD_LIMIT + ((v - CLOUD_LIMIT) % CLOUD_SPAN);
+  if (v < -CLOUD_LIMIT) return CLOUD_LIMIT - ((-CLOUD_LIMIT - v) % CLOUD_SPAN);
+  return v;
+}
+
 const C = h => new THREE.Color(h);
 const DAY = { top: C('#1f6fe8'), horizon: C('#b9e6ff'), bottom: C('#79c4f6'), fog: C('#bfe3fb') };
 const NIGHT = { top: C('#030616'), horizon: C('#182552'), bottom: C('#070b1c'), fog: C('#111b3d') };
@@ -67,6 +105,22 @@ export class SkySystem {
       night: { value: 0 },
       twilight: { value: 0 },
     };
+    // Reused temporaries keep the per-frame sky update allocation-free.
+    this._topCol = new THREE.Color();
+    this._horCol = new THREE.Color();
+    this._botCol = new THREE.Color();
+    this._fogCol = new THREE.Color();
+    this._fogDawn = new THREE.Color('#e9a27e');
+    this._warmCol = new THREE.Color('#ff9b52');
+    this._hemiDay = new THREE.Color(0xd8efff);
+    this._hemiGroundDay = new THREE.Color(0x8b7a6d);
+    this._ambientDay = new THREE.Color('#bcd7ff');
+    this._sunDay = new THREE.Color(0xfff1d6);
+    this._sunTwilight = new THREE.Color(0xffa05c);
+    this._cloudDay = new THREE.Color(0xffffff);
+    this._cloudTwilight = new THREE.Color(0xffc0a0);
+    this._stateSunDir = new THREE.Vector3();
+    this._stateMoonDir = new THREE.Vector3();
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: this.uniforms, vertexShader: skyVert, fragmentShader: skyFrag,
       side: THREE.BackSide, depthWrite: false, fog: false,
@@ -104,11 +158,17 @@ export class SkySystem {
     ];
     let seed = 1337;
     const r = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+    this.cloudLimit = CLOUD_LIMIT;
+    this.cloudClearance = CLOUD_CLEARANCE;
+    this.tallestTop = TALLEST_TOP;
     for (let i = 0; i < WORLD.cloudCount; i++) {
       const s = 3.6 + r() * 4.2;
+      const x = -CLOUD_LIMIT + r() * CLOUD_SPAN;
+      const z = -CLOUD_LIMIT + r() * CLOUD_SPAN;
+      // Keep even the lowest blob (+ bob) strictly above the tallest structure.
+      const y = CLOUD_CLEARANCE + CLOUD_BOTTOM_FACTOR * s + CLOUD_BOB + r() * 34;
       this.cloudData.push({
-        x: -190 + r() * 380, y: 50 + r() * 42, z: -170 + r() * 270,
-        speed: 0.7 + r() * 1.3, scale: s, bob: r() * TAU,
+        x, y, z, speed: 0.7 + r() * 1.3, scale: s, bob: r() * TAU,
       });
       for (const o of offsets) this.baseCloud.push({ sx: o[3], sy: o[4], sz: o[5], ox: o[0], oy: o[1], oz: o[2] });
     }
@@ -126,11 +186,11 @@ export class SkySystem {
     let k = 0;
     for (let i = 0; i < this.cloudData.length; i++) {
       const c = this.cloudData[i];
-      c.x += c.speed * dt;
-      if (c.x > 195) c.x = -195;
+      c.x = wrapCloudAxis(c.x + c.speed * dt);
+      c.z = wrapCloudAxis(c.z);
       for (let j = 0; j < 3; j++) {
         const b = this.baseCloud[k];
-        p.set(c.x + b.ox * c.scale, c.y + b.oy * c.scale + Math.sin(t * 0.15 + c.bob) * 0.5, c.z + b.oz * c.scale);
+        p.set(c.x + b.ox * c.scale, c.y + b.oy * c.scale + Math.sin(t * 0.15 + c.bob) * CLOUD_BOB, c.z + b.oz * c.scale);
         s.set(b.sx * c.scale, b.sy * c.scale, b.sz * c.scale);
         m.compose(p, q, s);
         this.clouds.setMatrixAt(k, m);
@@ -152,38 +212,40 @@ export class SkySystem {
     const moonDir = u.moonDir.value;
     moonDir.set(-Math.cos(solarAngle) * 0.7, -sy * 0.9 + 0.22, -0.36).normalize();
 
-    const top = new THREE.Color().copy(NIGHT.top).lerp(DAY.top, daylight).lerp(TWILIGHT.top, twilight * 0.62 * (1 - daylight * 0.35));
-    const hor = new THREE.Color().copy(NIGHT.horizon).lerp(DAY.horizon, daylight).lerp(TWILIGHT.horizon, twilight * 0.82);
-    const bot = new THREE.Color().copy(NIGHT.bottom).lerp(DAY.bottom, daylight).lerp(TWILIGHT.bottom, twilight * 0.7);
+    const top = this._topCol.copy(NIGHT.top).lerp(DAY.top, daylight).lerp(TWILIGHT.top, twilight * 0.62 * (1 - daylight * 0.35));
+    const hor = this._horCol.copy(NIGHT.horizon).lerp(DAY.horizon, daylight).lerp(TWILIGHT.horizon, twilight * 0.82);
+    const bot = this._botCol.copy(NIGHT.bottom).lerp(DAY.bottom, daylight).lerp(TWILIGHT.bottom, twilight * 0.7);
     u.topColor.value.copy(top);
     u.horizonColor.value.copy(hor);
     u.bottomColor.value.copy(bot);
     u.night.value = night;
     u.twilight.value = twilight;
-    u.sunColor.value.setRGB(1.0, 0.95, 0.82).lerp(new THREE.Color('#ff9b52'), clamp(twilight * 0.8 + (1 - daylight) * 0.2, 0, 1));
+    u.sunColor.value.setRGB(1.0, 0.95, 0.82).lerp(this._warmCol, clamp(twilight * 0.8 + (1 - daylight) * 0.2, 0, 1));
 
-    const fogCol = new THREE.Color().copy(NIGHT.fog).lerp(DAY.fog, daylight).lerp(new THREE.Color('#e9a27e'), twilight * 0.55);
+    const fogCol = this._fogCol.copy(NIGHT.fog).lerp(DAY.fog, daylight).lerp(this._fogDawn, twilight * 0.55);
     this.fog.color.copy(fogCol);
     this.fog.far = lerp(260, 310, daylight);
 
     this.hemi.intensity = lerp(0.52, 1.22, daylight);
-    this.hemi.color.set(0xbfd4ff).lerp(new THREE.Color(0xd8efff), daylight);
-    this.hemi.groundColor.set(0x263156).lerp(new THREE.Color(0x8b7a6d), daylight);
+    this.hemi.color.set(0xbfd4ff).lerp(this._hemiDay, daylight);
+    this.hemi.groundColor.set(0x263156).lerp(this._hemiGroundDay, daylight);
     this.ambient.intensity = lerp(0.22, 0.16, daylight);
-    this.ambient.color.set(0x6f8cff).lerp(new THREE.Color('#bcd7ff'), daylight);
+    this.ambient.color.set(0x6f8cff).lerp(this._ambientDay, daylight);
 
     const lightDir = sy > 0.02 ? sunDir : moonDir;
     this.sun.position.copy(lightDir).multiplyScalar(110);
     this.sun.intensity = lerp(0.34, 2.25, daylight) + twilight * 0.25;
-    this.sun.color.set(0x9fb8ff).lerp(new THREE.Color(0xfff1d6), daylight);
-    if (twilight > 0.05) this.sun.color.lerp(new THREE.Color(0xffa05c), twilight * 0.65);
+    this.sun.color.set(0x9fb8ff).lerp(this._sunDay, daylight);
+    if (twilight > 0.05) this.sun.color.lerp(this._sunTwilight, twilight * 0.65);
 
-    this.cloudMat.color.set(0x5e6fa8).lerp(new THREE.Color(0xffffff), daylight);
-    if (twilight > 0.02) this.cloudMat.color.lerp(new THREE.Color(0xffc0a0), twilight * 0.5);
+    this.cloudMat.color.set(0x5e6fa8).lerp(this._cloudDay, daylight);
+    if (twilight > 0.02) this.cloudMat.color.lerp(this._cloudTwilight, twilight * 0.5);
 
     if (camera) this.dome.position.copy(camera.position);
     this.updateClouds(t, dt);
-    this.state = { daylight, night, twilight, hour, sunDir: sunDir.clone(), moonDir: moonDir.clone() };
+    this._stateSunDir.copy(sunDir);
+    this._stateMoonDir.copy(moonDir);
+    this.state = { daylight, night, twilight, hour, sunDir: this._stateSunDir, moonDir: this._stateMoonDir };
     return this.state;
   }
 }

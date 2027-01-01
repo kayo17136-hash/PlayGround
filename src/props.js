@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { makeGlowTexture } from './city_map.js';
-import { GeoBuilder, TAU, clamp } from './utils.js';
+import { GeoBuilder, TAU, clamp, mergeGeometries } from './utils.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _m = new THREE.Matrix4();
@@ -134,19 +134,34 @@ function buildStatue(city) {
     patina: new THREE.MeshStandardMaterial({ color: 0x4f9182, roughness: 0.68, metalness: 0.28, side: THREE.DoubleSide }),
     glow: new THREE.MeshBasicMaterial({ color: 0xffe17c, toneMapped: false }),
   };
+  // Static statue parts are merged per material (6 draw calls instead of ~30).
+  const batches = new Map();
+  const push = (geom, mat) => {
+    let list = batches.get(mat);
+    if (!list) { list = []; batches.set(mat, list); }
+    list.push(geom);
+    return geom;
+  };
   const add = (geom, mat, x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => {
-    const m = new THREE.Mesh(geom, mat);
-    m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.scale.set(sx, sy, sz);
-    g.add(m); return m;
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+      new THREE.Vector3(sx, sy, sz),
+    );
+    geom.applyMatrix4(m);
+    return push(geom, mat);
   };
   const limb = (x1, y1, z1, x2, y2, z2, r1, r2, mat) => {
     const a = new THREE.Vector3(x1, y1, z1), b = new THREE.Vector3(x2, y2, z2);
     const dir = b.clone().sub(a), len = dir.length();
     const geom = new THREE.CylinderGeometry(r2, r1, len, 7);
-    const m = new THREE.Mesh(geom, mat);
-    m.position.copy(a).add(b).multiplyScalar(0.5);
-    m.quaternion.setFromUnitVectors(UP, dir.normalize());
-    g.add(m); return m;
+    const m = new THREE.Matrix4().compose(
+      a.clone().add(b).multiplyScalar(0.5),
+      new THREE.Quaternion().setFromUnitVectors(UP, dir.normalize()),
+      new THREE.Vector3(1, 1, 1),
+    );
+    geom.applyMatrix4(m);
+    return push(geom, mat);
   };
 
   // pedestal
@@ -196,14 +211,19 @@ function buildStatue(city) {
   // halo ring
   add(new THREE.TorusGeometry(1.62, 0.07, 8, 40), mats.bronze, 0, 6.05, -0.62, 0, 0.12, 0.05);
 
-  // plaza plaque on the pedestal front
+  for (const [mat, geoms] of batches) {
+    const merged = new THREE.Mesh(mergeGeometries(geoms), mat);
+    g.add(merged);
+    geoms.forEach(geom => geom.dispose());
+  }
+
+  // plaza plaque on the pedestal front (merged with the building signs).
   const signGeo = new THREE.PlaneGeometry(2.15, 0.54);
   const uv = signGeo.attributes.uv;
   const [u0, v0, u1, v1] = city.atlas.uvRect(city.plazaSign.index);
   for (let i = 0; i < uv.count; i++) uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
-  const plaque = new THREE.Mesh(signGeo, city.signMat);
-  plaque.position.set(0, 1.72, 1.292);
-  g.add(plaque);
+  signGeo.translate(0, 1.72 + 0.02, 1.292);
+  city.signParts.push({ geo: signGeo, building: null });
 
   g.position.set(0, 0.02, 0);
   scene.add(g);
