@@ -1,14 +1,37 @@
 import * as THREE from '../vendor/three.module.js';
 import { WORLD, BUILDINGS, HERO_DEFS, makeResidents, SHIFT_LABEL } from './config.js';
-import { clamp, TAU, damp, dampAngle, pick, makeCanvas } from './utils.js';
+import { clamp, TAU, damp, dampAngle, pick, makeCanvas, mergeGeometries } from './utils.js';
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _root = new THREE.Matrix4(), _loc = new THREE.Matrix4(), _loc2 = new THREE.Matrix4(), _out = new THREE.Matrix4();
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
-const _handL = new THREE.Vector3(), _handR = new THREE.Vector3();
-const _handQL = new THREE.Quaternion(), _handQR = new THREE.Quaternion();
-const _tv = new THREE.Vector3(), _tq = new THREE.Quaternion(), _hq = new THREE.Quaternion();
 const _c = new THREE.Color();
+
+// Instanced civilian rig scratch values. Everything lives in reusable objects so
+// updating 50 block avatars allocates nothing per frame.
+const _mUpper = new THREE.Matrix4(), _mUpperWorld = new THREE.Matrix4();
+const _mHead = new THREE.Matrix4(), _mTorso = new THREE.Matrix4();
+const _mBase = new THREE.Matrix4(), _mChild = new THREE.Matrix4(), _mScale = new THREE.Matrix4();
+const _mTrans = new THREE.Matrix4(), _mRot = new THREE.Matrix4(), _mTmp = new THREE.Matrix4();
+const _mTmp2 = new THREE.Matrix4(), _mTmp3 = new THREE.Matrix4();
+const _handL = new THREE.Matrix4(), _handR = new THREE.Matrix4();
+const _qA = new THREE.Quaternion(), _qB = new THREE.Quaternion();
+const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vC = new THREE.Vector3();
+const _vHip = new THREE.Vector3(), _vTarget = new THREE.Vector3(), _vKnee = new THREE.Vector3();
+const _vDir = new THREE.Vector3(), _vPerp = new THREE.Vector3();
+const _DOWN = new THREE.Vector3(0, -1, 0);
+const _ONE = new THREE.Vector3(1, 1, 1);
+const _footL = { z: 0, lift: 0, pitch: 0 }, _footR = { z: 0, lift: 0, pitch: 0 };
+
+const CIVIL_LIMBS = {
+  hipY: 0.86, hipX: 0.12,
+  upperLeg: 0.40, lowerLeg: 0.36, ankleY: 0.10,
+  shoulderY: 1.40, shoulderX: 0.31,
+  upperArm: 0.26, lowerArm: 0.26,
+  torsoY: 1.16, headY: 1.585,
+};
+const SHOE_COLORS = ['#202632', '#3a2a21', '#5a4432', '#e8e4dc', '#8f2f34', '#2b3b55', '#3f4a3c'];
+const LOD_NEAR = 12, LOD_FAR = 35;
 
 const ROUTINES = {
   day: 'Acorda 07h · Trabalha 08h–12h e 13h–17h · Lazer 17h–19h30 · Em casa após 19h30',
@@ -172,6 +195,10 @@ function animSpeed(anim, construction = false) {
   }
 }
 
+function gaitCycle(run) {
+  return 1.05 + 0.30 * run;
+}
+
 function scheduleFor(shift) {
   const hm = (h, m = 0) => h * 60 + m;
   if (shift === 'day') return [
@@ -190,6 +217,90 @@ function scheduleFor(shift) {
     { a: 0, b: hm(6), intent: 'work' }, { a: hm(6), b: hm(15), intent: 'home' }, { a: hm(15), b: hm(21), intent: 'leisure' },
     { a: hm(21), b: 1440, intent: 'work' },
   ];
+}
+
+
+// ------------------------------------------------------------------ civilian rig geometry
+function makeTrapezoidTorso() {
+  const bw = 0.20, tw = 0.25, h = 0.30, bd = 0.125, td = 0.135;
+  const faces = [
+    [[-bw, -h, bd], [bw, -h, bd], [tw, h, bd], [-tw, h, bd], [0, 0, 1]],
+    [[bw, -h, -bd], [-bw, -h, -bd], [-tw, h, -bd], [tw, h, -bd], [0, 0, -1]],
+    [[bw, -h, bd], [bw, -h, -bd], [tw, h, -bd], [tw, h, bd], [1, 0, 0]],
+    [[-bw, -h, -bd], [-bw, -h, bd], [-tw, h, bd], [-tw, h, -bd], [-1, 0, 0]],
+    [[-tw, h, bd], [tw, h, bd], [tw, h, -bd], [-tw, h, -bd], [0, 1, 0]],
+    [[-bw, -h, -bd], [bw, -h, -bd], [bw, -h, bd], [-bw, -h, bd], [0, -1, 0]],
+  ];
+  const pos = [], nor = [], uv = [];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  for (const [a, b, c, d, out] of faces) {
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const cr = cross(ab, ac);
+    const flip = cr[0] * out[0] + cr[1] * out[1] + cr[2] * out[2] < 0;
+    const q = flip ? [a, d, c, b] : [a, b, c, d];
+    const tris = [q[0], q[1], q[2], q[0], q[2], q[3]];
+    const uvs = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]];
+    for (let i = 0; i < 6; i++) {
+      pos.push(tris[i][0], tris[i][1], tris[i][2]);
+      nor.push(out[0], out[1], out[2]);
+      uv.push(uvs[i][0], uvs[i][1]);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return g;
+}
+
+function makeFaceTexture() {
+  const canvas = makeCanvas(128, 128);
+  const g = canvas.getContext('2d');
+  g.clearRect(0, 0, 128, 128);
+  // Brows
+  g.strokeStyle = '#33251f'; g.lineWidth = 5; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(27, 45); g.quadraticCurveTo(38, 39, 50, 44); g.stroke();
+  g.beginPath(); g.moveTo(101, 45); g.quadraticCurveTo(90, 39, 78, 44); g.stroke();
+  // Eyes with a small highlight
+  g.fillStyle = '#17202b';
+  g.beginPath(); g.ellipse(39, 60, 7.5, 9.5, 0, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(89, 60, 7.5, 9.5, 0, 0, TAU); g.fill();
+  g.fillStyle = '#ffffff';
+  g.beginPath(); g.arc(41.5, 56.5, 2.2, 0, TAU); g.fill();
+  g.beginPath(); g.arc(91.5, 56.5, 2.2, 0, TAU); g.fill();
+  // Nose and soft cheek blush
+  g.strokeStyle = 'rgba(110,66,50,0.42)'; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(64, 65); g.quadraticCurveTo(60, 75, 66, 77); g.stroke();
+  g.fillStyle = 'rgba(224,112,105,0.20)';
+  g.beginPath(); g.ellipse(25, 79, 9, 5, 0, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(103, 79, 9, 5, 0, 0, TAU); g.fill();
+  // Friendly closed smile
+  g.strokeStyle = '#7e3538'; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(50, 89); g.quadraticCurveTo(64, 101, 78, 89); g.stroke();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
+function makeHairGeometries() {
+  const cap = () => new THREE.SphereGeometry(0.206, 12, 7, 0, TAU, 0, Math.PI * 0.50);
+  // Back-only nape section, narrow enough to stay hidden behind the head from the front.
+  const nape = drop => new THREE.SphereGeometry(0.206, 8, 4, Math.PI * 1.18, Math.PI * 0.64, Math.PI * 0.50, drop);
+  // Short crop: rounded cap with a short back section that hugs the nape.
+  const short = mergeGeometries([cap(), nape(Math.PI * 0.20)]);
+  // Bob: chin-length back and side panels outside the head sphere.
+  const bobBack = new THREE.BoxGeometry(0.37, 0.24, 0.11).translate(0, -0.075, -0.165);
+  const bobSideL = new THREE.BoxGeometry(0.065, 0.24, 0.20).translate(-0.184, -0.05, -0.01);
+  const bobSideR = new THREE.BoxGeometry(0.065, 0.24, 0.20).translate(0.184, -0.05, -0.01);
+  const bob = mergeGeometries([cap(), nape(Math.PI * 0.34), bobBack, bobSideL, bobSideR]);
+  // Bun: cropped base with a gathered bun at the crown and a small tie.
+  const bunBall = new THREE.SphereGeometry(0.088, 8, 6).translate(0, 0.182, -0.075);
+  const bunTie = new THREE.BoxGeometry(0.11, 0.05, 0.11).translate(0, 0.128, -0.062);
+  const bun = mergeGeometries([cap(), nape(Math.PI * 0.24), bunBall, bunTie]);
+  return [short, bob, bun];
 }
 
 export class Crowd {
@@ -216,35 +327,42 @@ export class Crowd {
       return m;
     };
     const n = WORLD.npcCount;
-    const torsoMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const skinMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const hairMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.torsoMesh = mk(new THREE.BoxGeometry(0.48, 0.64, 0.28), torsoMat, n);
-    this.headMesh = mk(new THREE.SphereGeometry(0.195, 10, 8), skinMat, n);
-    this.hairMesh = mk(new THREE.SphereGeometry(0.205, 10, 6, 0, TAU, 0, Math.PI * 0.62), hairMat, n);
-    // Legs reach all the way to the pavement (hip y=0.86, length 0.86).
-    this.legLMesh = mk(new THREE.CylinderGeometry(0.095, 0.078, 0.86, 6), torsoMat, n);
-    this.legRMesh = mk(new THREE.CylinderGeometry(0.095, 0.078, 0.86, 6), torsoMat, n);
-    this.armLMesh = mk(new THREE.CylinderGeometry(0.078, 0.062, 0.62, 6), torsoMat, n);
-    this.armRMesh = mk(new THREE.CylinderGeometry(0.078, 0.062, 0.62, 6), torsoMat, n);
-    this.handMesh = mk(new THREE.SphereGeometry(0.066, 6, 5), skinMat, n);
-    this.shoeMesh = mk(new THREE.BoxGeometry(0.16, 0.1, 0.27), new THREE.MeshLambertMaterial({ color: 0x242b38 }), n);
+    const lam = () => new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const white = lam();
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    // Limb geometry has its joint pivot at the origin and extends down -Y.
+    const limbGeo = new THREE.BoxGeometry(1, 1, 1);
+    limbGeo.translate(0, -0.5, 0);
+    this.torsoMesh = mk(makeTrapezoidTorso(), white, n);
+    this.headMesh = mk(new THREE.SphereGeometry(0.195, 12, 9), white, n);
+    const faceMat = new THREE.MeshLambertMaterial({ map: makeFaceTexture(), transparent: true, alphaTest: 0.04, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.faceMesh = mk(new THREE.SphereGeometry(0.1985, 8, 6, Math.PI / 2 - 0.55, 1.10, 0.78, 1.17), faceMat, n);
+    this.faceMesh.renderOrder = 3;
+    this.hairMeshes = makeHairGeometries().map(geo => mk(geo, white, n));
+    this.trimMesh = mk(box, white, n);
+    // Paired limbs share one instanced mesh per segment (2 slots per NPC).
+    this.armUpMesh = mk(limbGeo, white, n * 2);
+    this.armLoMesh = mk(limbGeo, white, n * 2);
+    this.legUpMesh = mk(limbGeo, white, n * 2);
+    this.legLoMesh = mk(limbGeo, white, n * 2);
+    this.handMesh = mk(box, white, n * 2);
+    this.footMesh = mk(box, white, n * 2);
     this.shadowMesh = mk(new THREE.CircleGeometry(0.5, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x0a1020, transparent: true, opacity: 0.23, depthWrite: false }), n);
     this.shadowMesh.renderOrder = 1;
     // Hand tools shared by every worker: body + head, one instanced draw each.
-    this.toolMesh = mk(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
-    this.toolHeadMesh = mk(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
-    // Far LOD (>35 units): a single capsule torso and sphere head silhouette
-    // replace every limb, garment, shadow and tool for two instanced draws.
-    this.silBodyMesh = mk(new THREE.CapsuleGeometry(0.215, 0.98, 3, 7), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
-    this.silHeadMesh = mk(new THREE.SphereGeometry(0.2, 7, 5), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
+    this.toolMesh = mk(box, white, n);
+    this.toolHeadMesh = mk(box, white, n);
+    // Far LOD (>35 units): two plain blocks replace the complete avatar.
+    this.silBodyMesh = mk(box, white, n);
+    this.silHeadMesh = mk(box, white, n);
     this.partMeshes = [
-      this.torsoMesh, this.headMesh, this.hairMesh, this.legLMesh, this.legRMesh,
-      this.armLMesh, this.armRMesh, this.handMesh, this.shoeMesh, this.shadowMesh,
-      this.toolMesh, this.toolHeadMesh, this.silBodyMesh, this.silHeadMesh,
+      this.torsoMesh, this.headMesh, this.faceMesh, ...this.hairMeshes, this.trimMesh,
+      this.armUpMesh, this.armLoMesh, this.legUpMesh, this.legLoMesh,
+      this.handMesh, this.footMesh, this.shadowMesh, this.toolMesh, this.toolHeadMesh,
+      this.silBodyMesh, this.silHeadMesh,
     ];
     for (const m of this.partMeshes) {
-      for (let i = 0; i < n; i++) m.setMatrixAt(i, ZERO);
+      for (let i = 0; i < m.count; i++) m.setMatrixAt(i, ZERO);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.instanceMatrix.needsUpdate = true;
     }
@@ -257,13 +375,27 @@ export class Crowd {
       const sched = scheduleFor(r.shift);
       const homeB = this.city.buildings[r.homeId], workB = this.city.buildings[r.workId];
       workSlotCount[r.workId] = (workSlotCount[r.workId] || 0) + 1;
+      const shortSleeves = ((i * 13 + 5) % 5) < 3;
+      const shorts = ((i * 7 + 2) % 9) === 0;
       const npc = {
         ...r, index: i, sched,
         mode: 'home', want: null, walk: null, rag: null, controlled: false,
         pos: new THREE.Vector3(0, 0, 0), yaw: 0, baseY: 0.16, moving: false, moveAmt: 0,
-        animPhase: r.seed * TAU, waitTimer: 0, workSlot: workSlotCount[r.workId] - 1,
+        animPhase: r.seed * TAU, gaitPhase: (r.seed * 7.31) % 1, waitTimer: 0, workSlot: workSlotCount[r.workId] - 1,
         hiddenDrawn: false, _recoverCount: 0, leisurePoi: -1,
-        colors: { torso: new THREE.Color(r.shirt), legs: new THREE.Color(r.pants), hair: new THREE.Color(r.hair), skin: new THREE.Color(r.skin) },
+        hairStyle: i % 3, shortSleeves, shorts,
+        runAmt: 0, running: false, sitAmt: 0, _sitTarget: 0, _sitPref: ((i * 5 + 1) % 7) < 2,
+        turnAmt: 0, _prevYaw: 0,
+        colors: {
+          torso: new THREE.Color(r.shirt),
+          legs: new THREE.Color(r.pants),
+          hair: new THREE.Color(r.hair),
+          skin: new THREE.Color(r.skin),
+          sleeve: new THREE.Color(shortSleeves ? r.skin : r.shirt),
+          lowerLeg: new THREE.Color(shorts ? r.skin : r.pants),
+          shoe: new THREE.Color(SHOE_COLORS[i % SHOE_COLORS.length]),
+          trim: new THREE.Color(r.pants).multiplyScalar(0.72),
+        },
         mood: 62 + Math.round(r.seed * 24), moodState: 'calm', moodTag: null, moodTagT: 0,
         moodReasons: [{ label: 'Rotina tranquila', delta: 0 }], moodEvents: [], moodDirty: true, fxT: Math.random() * 1.5,
         constructionSite: null, constructionSlot: -1, _toolKey: '', _toolOn: false,
@@ -275,11 +407,16 @@ export class Crowd {
     });
     // per-instance part colours
     const setCol = (mesh, i, color) => mesh.setColorAt(i, color);
+    const setPair = (mesh, i, color) => { mesh.setColorAt(i * 2, color); mesh.setColorAt(i * 2 + 1, color); };
     this.npcs.forEach((npc, i) => {
-      setCol(this.torsoMesh, i, npc.colors.torso); setCol(this.armLMesh, i, npc.colors.torso); setCol(this.armRMesh, i, npc.colors.torso);
-      setCol(this.legLMesh, i, npc.colors.legs); setCol(this.legRMesh, i, npc.colors.legs);
-      setCol(this.headMesh, i, npc.colors.skin); setCol(this.handMesh, i, npc.colors.skin);
-      setCol(this.hairMesh, i, npc.colors.hair); setCol(this.shadowMesh, i, _c.set(0xffffff));
+      setCol(this.torsoMesh, i, npc.colors.torso);
+      setPair(this.armUpMesh, i, npc.colors.torso); setPair(this.armLoMesh, i, npc.colors.sleeve);
+      setPair(this.legUpMesh, i, npc.colors.legs); setPair(this.legLoMesh, i, npc.colors.lowerLeg);
+      setPair(this.handMesh, i, npc.colors.skin); setPair(this.footMesh, i, npc.colors.shoe);
+      setCol(this.headMesh, i, npc.colors.skin);
+      setCol(this.trimMesh, i, npc.colors.trim);
+      for (const hm of this.hairMeshes) setCol(hm, i, npc.colors.hair);
+      setCol(this.shadowMesh, i, _c.set(0xffffff));
       setCol(this.silBodyMesh, i, npc.colors.torso); setCol(this.silHeadMesh, i, npc.colors.skin);
       setCol(this.toolMesh, i, _c.set(npc.workStyle.color));
       setCol(this.toolHeadMesh, i, _c.set(npc.workStyle.headColor));
@@ -927,7 +1064,32 @@ export class Crowd {
   update(dt, hour, time) {
     this.hour = hour; this.time = time;
     this._updateMoods(dt);
-    for (const npc of this.npcs) this.updateNpc(npc, dt, hour, time);
+    for (const npc of this.npcs) {
+      const px = npc.pos.x, pz = npc.pos.z, pyaw = npc.yaw;
+      this.updateNpc(npc, dt, hour, time);
+      const moved = Math.hypot(npc.pos.x - px, npc.pos.z - pz);
+      npc.runAmt = clamp(damp(npc.runAmt || 0, npc.running ? 1 : 0, 8, dt), 0, 1);
+      if (moved > 3) npc.gaitPhase = 0;
+      else if (npc.mode !== 'ragdoll' && moved > 1e-5) {
+        const cycle = gaitCycle(npc.runAmt);
+        // Stride length scales with moveAmt, so advance phase by distance / (stride * blend)
+        // to keep planted feet stationary in world space while accelerating.
+        const stepBlend = npc.moving ? Math.max(npc.moveAmt || 0, 0.04) : 1;
+        npc.gaitPhase = (npc.gaitPhase + moved / (cycle * stepBlend)) % 1;
+      }
+      let sitTarget = 0;
+      if (npc.mode === 'leisure_idle' && npc._sitPref && npc.leisurePoi >= 0 && !npc.moving) {
+        const node = this.city.nav.nodes[npc.leisurePoi];
+        if (node && node.x * node.x + node.z * node.z < 24 * 24) sitTarget = 1;
+      }
+      npc._sitTarget = sitTarget;
+      npc.sitAmt = damp(npc.sitAmt || 0, sitTarget, 4.5, dt);
+      let dyaw = npc.yaw - pyaw;
+      while (dyaw > Math.PI) dyaw -= TAU;
+      while (dyaw < -Math.PI) dyaw += TAU;
+      const turnTarget = clamp((dyaw / Math.max(dt, 0.0001)) * 0.055, -0.16, 0.16);
+      npc.turnAmt = damp(npc.turnAmt || 0, turnTarget, 9, dt);
+    }
     this.renderCrowd(dt, time);
     this.renderMoodCues(time);
     if (this.marker.visible && this.markerNpc >= 0) {
@@ -969,8 +1131,8 @@ export class Crowd {
     const speed = npc.speed * (npc.moodState === 'afraid' ? 1.95 : 1.5);
     npc.pos.x = clamp(npc.pos.x + nx * speed * dt, -67.2, 67.2);
     npc.pos.z = clamp(npc.pos.z + nz * speed * dt, -67.2, 67.2);
-    npc.yaw = Math.atan2(nx, nz);
-    npc.animPhase += dt * 10;
+    npc.yaw = dampAngle(npc.yaw, Math.atan2(nx, nz), 10, dt);
+    npc.running = true;
     npc.moving = true;
   }
 
@@ -1027,6 +1189,7 @@ export class Crowd {
 
   updateNpc(npc, dt, hour, time) {
     if (npc.controlled) return;
+    npc.running = false;
     if (npc.mode === 'ragdoll') {
       const r = npc.rag;
       r.timer += dt;
@@ -1091,11 +1254,11 @@ export class Crowd {
           if (w.i >= w.nodes.length - 1) { this.arrive(npc); break; }
         } else {
           npc.pos.x += dx / d * step; npc.pos.z += dz / d * step;
-          npc.yaw = dampAngle(npc.yaw, Math.atan2(dx, dz), 10, dt);
+          npc.yaw = dampAngle(npc.yaw, Math.atan2(dx, dz), 7.5, dt);
           step = 0;
         }
       }
-      npc.animPhase += dt * 5.2 * (npc.moodState === 'angry' ? 1.15 : npc.moodState === 'sad' ? 0.85 : 1);
+      npc.animPhase += dt * 4.2 * (npc.moodState === 'angry' ? 1.15 : npc.moodState === 'sad' ? 0.85 : 1);
     } else if (npc.mode === 'leisure_idle') {
       npc.moving = false;
       npc.waitTimer -= dt;
@@ -1117,146 +1280,211 @@ export class Crowd {
     npc.moveAmt = damp(npc.moveAmt, npc.moving ? 1 : 0, 8, dt);
   }
 
-  _handAt(outPos, outQuat, sx, armX, armZ) {
-    _e.set(armX, 0, armZ);
-    outQuat.setFromEuler(_e);
-    _tv.set(0, -0.65, 0).applyQuaternion(outQuat);
-    outPos.set(sx * 0.315 + _tv.x, 1.435 + _tv.y, _tv.z);
-  }
-
-  // Shared pose helper for hands and shoes so limbs, held tools and ragdoll
-  // poses all use the exact same joint anchors.
-  _placeHandShoe(i, root, legLx, legRx, armLx, armLz, armRx, armRz) {
-    this._handAt(_handL, _handQL, -1, armLx, armLz);
-    this._handAt(_handR, _handQR, 1, armRx, armRz);
-    _loc.compose(_p.copy(_handL), _handQL, _s.set(1, 1, 1));
-    _out.multiplyMatrices(root, _loc); this.handMesh.setMatrixAt(i, _out);
-    _loc.compose(_p.copy(_handR), _handQR, _s.set(1, 1, 1));
-    _out.multiplyMatrices(root, _loc); this.handMesh.setMatrixAt(i, _out);
-    for (const side of [-1, 1]) {
-      const ang = side < 0 ? legLx : legRx;
-      _e.set(ang, 0, 0); _tq.setFromEuler(_e);
-      _tv.set(0, -0.81, 0.055).applyQuaternion(_tq);
-      _loc.compose(_p.set(side * 0.125 + _tv.x, 0.86 + _tv.y, _tv.z), _tq, _s.set(1, 1, 1));
-      _out.multiplyMatrices(root, _loc); this.shoeMesh.setMatrixAt(i, _out);
+  _gaitFoot(p, A, liftH, run, out) {
+    p = ((p % 1) + 1) % 1;
+    if (p < 0.5) {
+      out.z = A * (1 - 4 * p);
+      out.lift = 0;
+      out.pitch = 0;
+    } else {
+      const u = (p - 0.5) * 2;
+      const s = u * u * (3 - 2 * u);
+      const ss = Math.sin(Math.PI * u);
+      out.z = -A + 2 * A * s;
+      out.lift = liftH * ss;
+      out.pitch = (0.16 + 0.16 * run) * ss;
     }
   }
 
-  // Place a tool part either in the current hand frame (inHand=true) or at a
-  // root-local offset anchored to the given hand position.
-  _toolMatrix(mesh, i, root, ax, ay, az, aq, ox, oy, oz, part, rx, ry, rz, inHand) {
+  // Two-segment limb chain with joint pivots at the shoulder/hip and elbow/knee.
+  _chain(meshUp, meshLo, pairIdx, parentW, bx, by, bz, sizeU, lenU, sizeL, lenL, aX, aZ, bX, bZ, outEnd) {
+    _e.set(aX, 0, aZ);
+    _qA.setFromEuler(_e);
+    _loc.compose(_p.set(bx, by, bz), _qA, _ONE);
+    _mBase.multiplyMatrices(parentW, _loc);
+    _mScale.makeScale(sizeU[0], lenU, sizeU[2]);
+    _mTmp.multiplyMatrices(_mBase, _mScale);
+    meshUp.setMatrixAt(pairIdx, _mTmp);
+    _e.set(bX, 0, bZ);
+    _qB.setFromEuler(_e);
+    _mTrans.makeTranslation(0, -lenU, 0);
+    _mRot.makeRotationFromQuaternion(_qB);
+    _mChild.copy(_mBase).multiply(_mTrans).multiply(_mRot);
+    _mScale.makeScale(sizeL[0], lenL, sizeL[2]);
+    _mTmp.multiplyMatrices(_mChild, _mScale);
+    meshLo.setMatrixAt(pairIdx, _mTmp);
+    if (outEnd) {
+      _mTrans.makeTranslation(0, -lenL, 0);
+      outEnd.copy(_mChild).multiply(_mTrans);
+    }
+  }
+
+  _placeArm(i, parentW, side, shX, shZ, elX, elZ, outHand) {
+    const pairIdx = i * 2 + (side > 0 ? 1 : 0);
+    this._chain(
+      this.armUpMesh, this.armLoMesh, pairIdx, parentW,
+      side * CIVIL_LIMBS.shoulderX, CIVIL_LIMBS.shoulderY, 0,
+      [0.145, 0, 0.155], CIVIL_LIMBS.upperArm, [0.13, 0, 0.14], CIVIL_LIMBS.lowerArm,
+      shX, shZ, elX, elZ, outHand,
+    );
+  }
+
+  _placeLegIK(i, root, side, bodyY, footX, footZ, ankleY, pitch) {
+    const pairIdx = i * 2 + (side > 0 ? 1 : 0);
+    const L1 = CIVIL_LIMBS.upperLeg, L2 = CIVIL_LIMBS.lowerLeg;
+    _vB.set(side * CIVIL_LIMBS.hipX, CIVIL_LIMBS.hipY + bodyY, 0);
+    _vA.set(footX, ankleY, footZ);
+    _vDir.copy(_vA).sub(_vB);
+    let dist = _vDir.length();
+    const maxD = L1 + L2 - 0.0002;
+    if (dist > maxD) {
+      _vDir.multiplyScalar(maxD / dist);
+      _vA.copy(_vB).add(_vDir);
+      dist = maxD;
+    } else if (dist < 0.08) {
+      _vDir.set(0, -0.08, 0);
+      _vA.copy(_vB).add(_vDir);
+      dist = 0.08;
+    }
+    _vDir.multiplyScalar(1 / dist);
+    // Project forward (+Z) onto the plane perpendicular to the hip-ankle line,
+    // so knees always bend forward like a human knee.
+    _vPerp.set(0, 0, 1).addScaledVector(_vDir, -_vDir.z);
+    if (_vPerp.lengthSq() < 1e-5) _vPerp.set(0, 0, 1); else _vPerp.normalize();
+    const a = (L1 * L1 - L2 * L2 + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+    _vC.copy(_vB).addScaledVector(_vDir, a).addScaledVector(_vPerp, h);
+    // Upper leg
+    _vDir.copy(_vC).sub(_vB).normalize();
+    _qA.setFromUnitVectors(_DOWN, _vDir);
+    _loc.compose(_p.copy(_vB), _qA, _ONE);
+    _mBase.multiplyMatrices(root, _loc);
+    _mScale.makeScale(0.16, L1, 0.175);
+    _mTmp.multiplyMatrices(_mBase, _mScale);
+    this.legUpMesh.setMatrixAt(pairIdx, _mTmp);
+    // Lower leg
+    _vDir.copy(_vA).sub(_vC).normalize();
+    _qB.setFromUnitVectors(_DOWN, _vDir);
+    _loc.compose(_p.copy(_vC), _qB, _ONE);
+    _mChild.multiplyMatrices(root, _loc);
+    _mScale.makeScale(0.145, L2, 0.16);
+    _mTmp.multiplyMatrices(_mChild, _mScale);
+    this.legLoMesh.setMatrixAt(pairIdx, _mTmp);
+    // Shoe stays flat on the ground plane unless the swing pulls the toe down.
+    _mBase.makeTranslation(_vA.x, _vA.y, _vA.z);
+    _mRot.makeRotationX(pitch);
+    _mBase.multiply(_mRot);
+    _mTrans.makeTranslation(0, -0.05, 0.055);
+    _mBase.multiply(_mTrans);
+    _mScale.makeScale(0.17, 0.10, 0.27);
+    _mTmp.multiplyMatrices(root, _mBase).multiply(_mScale);
+    this.footMesh.setMatrixAt(pairIdx, _mTmp);
+  }
+
+  _placeHand(pairIdx, handFrame, lod) {
+    if (lod > 0) return;
+    _loc.compose(_p.set(0, -0.055, 0.005), _q.identity(), _s.set(0.10, 0.12, 0.115));
+    _mTmp.multiplyMatrices(handFrame, _loc);
+    this.handMesh.setMatrixAt(pairIdx, _mTmp);
+  }
+
+  _zeroPair(mesh, i) {
+    mesh.setMatrixAt(i * 2, ZERO);
+    mesh.setMatrixAt(i * 2 + 1, ZERO);
+  }
+
+  _hideFine(i) {
+    for (const hm of this.hairMeshes) hm.setMatrixAt(i, ZERO);
+    this.faceMesh.setMatrixAt(i, ZERO);
+    this.trimMesh.setMatrixAt(i, ZERO);
+    this._zeroPair(this.handMesh, i);
+    this.shadowMesh.setMatrixAt(i, ZERO);
+    this.toolMesh.setMatrixAt(i, ZERO);
+    this.toolHeadMesh.setMatrixAt(i, ZERO);
+  }
+
+  _zeroDetailed(i) {
+    this.torsoMesh.setMatrixAt(i, ZERO);
+    this.headMesh.setMatrixAt(i, ZERO);
+    this._hideFine(i);
+    this._zeroPair(this.armUpMesh, i);
+    this._zeroPair(this.armLoMesh, i);
+    this._zeroPair(this.legUpMesh, i);
+    this._zeroPair(this.legLoMesh, i);
+    this._zeroPair(this.footMesh, i);
+  }
+
+  _toolPart(handM, mesh, i, ox, oy, oz, rx, ry, rz, part) {
     _e.set(rx, ry, rz);
     _q.setFromEuler(_e);
-    if (inHand) {
-      _hq.copy(aq).multiply(_q);
-      _tv.set(ox, oy, oz).applyQuaternion(aq);
-      _tv.x += ax; _tv.y += ay; _tv.z += az;
-    } else {
-      _hq.copy(_q);
-      _tv.set(ax + ox, ay + oy, az + oz);
-    }
-    _loc.compose(_tv, _hq, _s.set(part[0], part[1], part[2]));
-    _out.multiplyMatrices(root, _loc);
+    _loc.compose(_p.set(ox, oy, oz), _q, _s.set(part[0], part[1], part[2]));
+    _out.multiplyMatrices(handM, _loc);
     mesh.setMatrixAt(i, _out);
   }
 
-  _poseTool(npc, i, root, style, time) {
+  _poseTool(npc, i, style, time) {
     const ph = npc.animPhase;
     const b = style.body, h = style.head;
-    const lx = _handL.x, ly = _handL.y, lz = _handL.z;
-    const rx = _handR.x, ry = _handR.y, rz = _handR.z;
-    const mx = (lx + rx) * 0.5, my = (ly + ry) * 0.5, mz = (lz + rz) * 0.5;
-    const aqL = _handQL, aqR = _handQR;
+    const R = _handR, L = _handL;
+    const HALF = Math.PI / 2;
     switch (style.anim) {
-      case 'plan': {
-        const tx = -0.16 + Math.sin(ph) * 0.04;
-        this._toolMatrix(this.toolMesh, i, root, mx, my - 0.03, mz + 0.04, null, 0, 0, 0, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, mx, my - 0.03, mz + 0.04, null, 0, 0.02, 0, h, tx, 0, 0, false);
+      case 'plan':
+        this._toolPart(R, this.toolMesh, i, -0.10, -0.15, 0.025, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.10, -0.15, 0.044, HALF, 0, 0, h);
         return;
-      }
-      case 'type': {
-        const tx = -0.78;
-        this._toolMatrix(this.toolMesh, i, root, mx, my - 0.01, mz + 0.02, null, 0, 0, 0, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, mx, my - 0.01, mz + 0.02, null, 0, 0.02, -0.014, h, tx, 0, 0, false);
+      case 'type':
+        this._toolPart(R, this.toolMesh, i, -0.07, -0.13, 0.025, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.07, -0.13, 0.044, HALF, 0, 0, h);
         return;
-      }
-      case 'write': {
-        const tx = -0.92;
-        this._toolMatrix(this.toolMesh, i, root, lx, ly + 0.02, lz + 0.04, null, 0.09, 0.02, 0.11, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, lx, ly + 0.02, lz + 0.04, null, 0.09, 0.035, 0.07, h, tx, 0, 0, false);
+      case 'write':
+        this._toolPart(R, this.toolMesh, i, -0.09, -0.14, 0.025, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.09, -0.14, 0.044, HALF, 0, 0, h);
         return;
-      }
-      case 'exam': {
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, aqR, 0.04, -0.08, 0.02, b, 0, 0, 0, true);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, aqR, 0.04, -0.25, 0.02, h, 0, 0, 0, true);
+      case 'exam':
+        this._toolPart(R, this.toolMesh, i, 0, -0.15, 0.0, 0, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, -0.30, 0.0, 0, 0, 0, h);
         return;
-      }
-      case 'patrol': {
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, null, 0.01, 0.04, 0.05, b, -0.15, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, null, 0.01, 0.18, 0.05, h, -0.15, 0, 0, false);
+      case 'patrol':
+        this._toolPart(R, this.toolMesh, i, 0, -0.07, 0.01, 0, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, 0.03, 0.01, 0, 0, 0, h);
         return;
-      }
-      case 'spray': {
-        const tx = -0.06 + Math.sin(ph) * 0.03;
-        this._toolMatrix(this.toolMesh, i, root, mx, my, mz, null, 0, 0.01, 0.12, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, mx, my, mz, null, 0, 0.02, 0.35, h, tx, 0, 0, false);
+      case 'spray':
+        this._toolPart(R, this.toolMesh, i, 0, -0.04, 0.0, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, -0.25, 0.0, HALF, 0, 0, h);
         return;
-      }
-      case 'stir': {
+      case 'stir':
         if (style.key === 'pan') {
-          this._toolMatrix(this.toolMesh, i, root, lx, ly, lz, null, 0.16, 0.07, 0.15, b, 0, 0, 0, false);
-          this._toolMatrix(this.toolHeadMesh, i, root, lx, ly, lz, null, 0.06, 0.035, 0.06, h, 0, 0, Math.PI / 2, false);
+          this._toolPart(L, this.toolMesh, i, 0, -0.13, 0.03, HALF, 0, 0, b);
+          this._toolPart(L, this.toolHeadMesh, i, 0.13, -0.13, 0.045, HALF, 0, 0, h);
         } else {
-          this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, null, 0.01, 0.03, 0.03, b, -0.12, 0, 0, false);
-          this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, null, 0.01, 0.10, 0.03, h, -0.12, 0, 0, false);
+          this._toolPart(R, this.toolMesh, i, 0, -0.09, 0.01, 0, 0, 0, b);
+          this._toolPart(R, this.toolHeadMesh, i, 0, -0.015, 0.01, 0, 0, 0, h);
         }
         return;
-      }
-      case 'serve': {
-        const tx = -0.05 + Math.sin(ph) * 0.04;
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, null, 0, 0.06, -0.02, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, null, -0.02, 0.135, -0.02, h, tx, 0, 0, false);
+      case 'serve':
+        this._toolPart(R, this.toolMesh, i, -0.04, -0.16, 0.02, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.05, -0.16, 0.085, HALF, 0, 0, h);
         return;
-      }
-      case 'stock': {
-        const a = Math.sin(ph) * 0.12;
-        this._toolMatrix(this.toolMesh, i, root, mx, my, mz, null, 0, 0.03, 0.02, b, a, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, mx, my, mz, null, 0, 0.16, 0.02, h, a, 0, 0, false);
+      case 'stock':
+        this._toolPart(R, this.toolMesh, i, -0.08, -0.15, 0.02, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.08, -0.15, 0.145, HALF, 0, 0, h);
         return;
-      }
-      case 'sort': {
-        const tx = -0.35 + Math.sin(ph * 1.5) * 0.14;
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, null, 0, 0.03, 0.06, b, tx, 0, 0, false);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, null, 0, 0.03, 0.095, h, tx, 0, 0, false);
+      case 'sort':
+        this._toolPart(R, this.toolMesh, i, -0.07, -0.14, 0.08, HALF, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, -0.07, -0.14, 0.10, HALF, 0, 0, h);
         return;
-      }
-      case 'repair': {
-        const base = style.key === 'screwdriver' ? 0.10 : 0.12;
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, aqR, 0.02, -base, 0.02, b, 0, 0, 0, true);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, aqR, 0.02, -base - 0.16, 0.02, h, 0, 0, 0, true);
+      case 'repair':
+        this._toolPart(R, this.toolMesh, i, 0, -0.14, 0, 0, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, -0.31, 0, 0, 0, 0, h);
         return;
-      }
-      case 'hammer': {
-        const sw = Math.sin(ph);
-        const reach = 0.9 + sw * 0.1;
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, aqR, 0.02, -0.12 * reach, 0.02, b, 0, 0, 0, true);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, aqR, 0.02, -0.31 * reach, 0.02, h, 0, 0, 0, true);
+      case 'hammer':
+        this._toolPart(R, this.toolMesh, i, 0, -0.13, 0, 0, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, -0.34, 0, 0, 0, 0, h);
         return;
-      }
-      default: {
-        this._toolMatrix(this.toolMesh, i, root, rx, ry, rz, aqR, 0.02, -0.10, 0.02, b, 0, 0, 0, true);
-        this._toolMatrix(this.toolHeadMesh, i, root, rx, ry, rz, aqR, 0.02, -0.24, 0.02, h, 0, 0, 0, true);
-      }
+      default:
+        this._toolPart(R, this.toolMesh, i, 0, -0.12, 0, 0, 0, 0, b);
+        this._toolPart(R, this.toolHeadMesh, i, 0, -0.26, 0, 0, 0, 0, h);
     }
-  }
-
-  _hideDetailed(i, npc) {
-    for (const mesh of [
-      this.torsoMesh, this.headMesh, this.hairMesh, this.legLMesh, this.legRMesh,
-      this.armLMesh, this.armRMesh, this.handMesh, this.shoeMesh, this.shadowMesh,
-      this.toolMesh, this.toolHeadMesh,
-    ]) mesh.setMatrixAt(i, ZERO);
-    npc._toolOn = false;
   }
 
   renderCrowd(dt, time) {
@@ -1269,163 +1497,278 @@ export class Crowd {
       const working = npc.mode === 'work' || npc.mode === 'construction';
       const ground = working ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z);
 
-      // Distance LOD: 0 detailed (<=12u), 1 simplified (12-35u), 2 silhouette (>35u).
+      // Distance LOD: 0 complete (<=12u), 1 simplified without fine details
+      // (12-35u), 2 plain block silhouette (>35u).
       let lod = 0;
       if (cam) {
         const dx = npc.pos.x - cam.x, dy = (ground + 1.0) - cam.y, dz = npc.pos.z - cam.z;
         const d2 = dx * dx + dy * dy + dz * dz;
-        lod = d2 <= 144 ? 0 : d2 <= 1225 ? 1 : 2;
+        lod = d2 <= LOD_NEAR * LOD_NEAR ? 0 : d2 <= LOD_FAR * LOD_FAR ? 1 : 2;
       }
       npc._lod = lod;
 
       if (lod === 2) {
-        if (npc._lodPrev !== 2) this._hideDetailed(i, npc);
-        npc._toolOn = false;
+        if (npc._lodPrev !== 2) this._zeroDetailed(i);
+        this.silBodyMesh.setMatrixAt(i, ZERO);
+        this.silHeadMesh.setMatrixAt(i, ZERO);
         if (npc.mode === 'ragdoll') {
-          _root.compose(npc.pos, npc.rag.quat, _s.set(1, 1, 1));
+          _root.compose(npc.pos, npc.rag.quat, _ONE);
           _loc2.makeTranslation(0, -0.9, 0);
           _root.multiply(_loc2);
         } else {
           _e.set(0, npc.yaw, 0);
           _q.setFromEuler(_e);
           _p.set(npc.pos.x, ground, npc.pos.z);
-          _root.compose(_p, _q, _s.set(1, 1, 1));
+          _root.compose(_p, _q, _ONE);
         }
-        _loc.compose(_p.set(0, 0.72, 0), _q.identity(), _s.set(1, 1, 0.92));
-        _out.multiplyMatrices(_root, _loc); this.silBodyMesh.setMatrixAt(i, _out);
-        _loc.compose(_p.set(0, 1.68, 0), _q.identity(), _s.set(1, 1, 1));
-        _out.multiplyMatrices(_root, _loc); this.silHeadMesh.setMatrixAt(i, _out);
+        _loc.compose(_p.set(0, 0.72, 0), _q.identity(), _s.set(0.44, 1.44, 0.27));
+        _mTmp.multiplyMatrices(_root, _loc);
+        this.silBodyMesh.setMatrixAt(i, _mTmp);
+        _loc.compose(_p.set(0, 1.62, 0), _q.identity(), _s.set(0.35, 0.35, 0.31));
+        _mTmp.multiplyMatrices(_root, _loc);
+        this.silHeadMesh.setMatrixAt(i, _mTmp);
+        npc._toolOn = false;
         npc._lodPrev = 2;
         continue;
       }
       this.silBodyMesh.setMatrixAt(i, ZERO);
       this.silHeadMesh.setMatrixAt(i, ZERO);
+      if (lod === 1) {
+        this._hideFine(i);
+        npc._toolOn = false;
+      }
 
       if (npc.mode === 'ragdoll') {
-        this.poseRagdoll(i, npc, time);
-        this.toolMesh.setMatrixAt(i, ZERO);
-        this.toolHeadMesh.setMatrixAt(i, ZERO);
-        if (lod === 1) {
-          this.hairMesh.setMatrixAt(i, ZERO);
-          this.shadowMesh.setMatrixAt(i, ZERO);
-          this.handMesh.setMatrixAt(i, ZERO);
-          this.shoeMesh.setMatrixAt(i, ZERO);
-        }
-        npc._toolOn = false;
+        this.poseRagdoll(i, npc, time, lod);
         npc._lodPrev = lod;
         continue;
       }
 
-      const m = npc.moving ? npc.moveAmt : 0;
-      let bob = Math.abs(Math.sin(npc.animPhase)) * 0.028 * m + Math.sin(time * 1.8 + npc.seed * 12) * 0.008 * (1 - m);
-      _e.set(0, npc.yaw, 0);
-      _q.setFromEuler(_e);
-      _p.set(npc.pos.x, ground + bob, npc.pos.z);
-      _root.compose(_p, _q, _s.set(1, 1, 1));
+      const style = working ? this._activeWorkStyle(npc) : null;
+      const m = clamp(npc.moveAmt || 0, 0, 1);
+      const run = clamp(npc.runAmt || 0, 0, 1);
+      const sit = clamp(npc.sitAmt || 0, 0, 1);
+      const phase = npc.gaitPhase || 0;
+      const seed = npc.seed * 13.7;
 
-      const swing = Math.sin(npc.animPhase) * 0.62 * m;
-      let armSw = Math.sin(npc.animPhase) * 0.5 * m;
-      const idleArm = Math.sin(time * 1.6 + npc.seed * 9) * 0.05 * (1 - m);
-      let armLx = -armSw + idleArm, armRx = armSw - idleArm, armLz = -0.09, armRz = 0.09;
-      let headY = 1.605, headX = 0;
-      // Mood posture cues.
+      let headPitch = 0;
+      let headYaw = Math.sin(time * 0.55 + seed) * 0.10 * (1 - m * 0.7);
+      let moodArm = 1, moodBounce = 0, moodDrop = 0, moodElbow = 0, fearPose = false;
       if (!working) {
         if (npc.moodState === 'sad') {
-          headY -= 0.035; headX = 0.08;
-          armLx += 0.18; armRx += 0.18;
+          headPitch = 0.16; moodArm = 0.8; moodElbow = -0.16; moodDrop = -0.015;
         } else if (npc.moodState === 'angry') {
-          armSw *= 1.35; armLx = -armSw + idleArm; armRx = armSw - idleArm;
-          headY -= 0.01;
+          headPitch = 0.05; moodArm = 1.24;
         } else if (npc.moodState === 'afraid') {
-          headY += Math.sin(time * 22 + npc.seed * 20) * 0.012;
-          armLx = -0.75 + Math.sin(time * 19) * 0.05; armRx = -0.75 - Math.sin(time * 19) * 0.05;
-          armLz = -0.22; armRz = 0.22;
+          headPitch = 0.03; fearPose = true; moodDrop = -0.02;
+          headYaw += Math.sin(time * 19 + seed) * 0.04;
         } else if (npc.moodState === 'happy') {
-          bob += Math.abs(Math.sin(time * 3 + npc.seed * 12)) * 0.02;
+          moodBounce = -Math.abs(Math.sin(time * 3 + seed)) * 0.014;
+          headPitch = -0.015; moodArm = 1.05;
         }
       }
 
-      let style = null;
-      let ph = npc.animPhase;
-      if (working) {
-        style = this._activeWorkStyle(npc);
-        ph = npc.animPhase;
-        headY -= style.anim === 'plan' || style.anim === 'type' || style.anim === 'write' || style.anim === 'stir' || style.anim === 'repair' || style.anim === 'hammer' ? 0.03 : 0.015;
+      let armLX, armRX, armLZ, armRZ, elbowL, elbowR, leanX;
+      const runAmt = run * Math.max(m, 0.35);
+      if (!working) {
+        const idleArm = Math.sin(time * 1.5 + seed) * 0.035 * (1 - m);
+        const armSwing = Math.cos(phase * TAU) * (0.52 + 0.38 * run) * m * moodArm;
+        armLX = armSwing + idleArm;
+        armRX = -armSwing - idleArm;
+        armLZ = -0.06 - 0.05 * run;
+        armRZ = 0.06 + 0.05 * run;
+        elbowL = elbowR = -0.10 - 0.16 * m - 1.05 * run + moodElbow;
+        leanX = 0.012 + 0.11 * runAmt + (moodDrop < 0 && !fearPose ? 0.04 : 0);
+        if (fearPose && m < 0.25) {
+          const q = Math.sin(time * 17 + seed) * 0.05;
+          armLX = -0.52 + q; armRX = -0.52 - q;
+          armLZ = 0.16; armRZ = -0.16;
+          elbowL = elbowR = -1.35;
+        }
+      } else {
+        const ph = npc.animPhase;
         const s = Math.sin(ph);
+        armLZ = 0.12; armRZ = -0.12;
+        elbowL = elbowR = -0.45;
+        armLX = armRX = -0.5;
+        leanX = 0.025;
         switch (style.anim) {
           case 'type':
-            armLx = -0.95 + Math.sin(ph * 2) * 0.14; armRx = -0.95 + Math.sin(ph * 2 + Math.PI) * 0.14;
-            armLz = -0.16; armRz = 0.16; break;
+            armLX = armRX = -0.55 + Math.sin(ph * 2) * 0.06;
+            armLZ = 0.14; armRZ = -0.14;
+            elbowL = -1.0 + Math.sin(ph * 2) * 0.10;
+            elbowR = -1.0 + Math.sin(ph * 2 + Math.PI) * 0.10;
+            headPitch = 0.16; leanX = 0.04; headYaw = 0; break;
           case 'exam':
-            armRx = -1.05 + Math.sin(ph) * 0.2; armLx = -0.45; armRz = 0.2; break;
+            armRX = -0.45 + Math.sin(ph) * 0.10; armRZ = -0.16;
+            elbowR = -1.25 + Math.sin(ph) * 0.12;
+            armLX = -0.32; armLZ = 0.18; elbowL = -0.95;
+            headPitch = 0.18; leanX = 0.04; headYaw = 0; break;
           case 'plan':
-            armLx = armRx = -0.9 + Math.sin(ph) * 0.04; armLz = -0.2; armRz = 0.2; break;
+            armLX = armRX = -0.52 + Math.sin(ph) * 0.03;
+            armLZ = 0.13; armRZ = -0.13;
+            elbowL = elbowR = -1.03 + Math.sin(ph) * 0.03;
+            headPitch = 0.18; leanX = 0.05; headYaw = 0; break;
           case 'write':
-            armRx = -1.02 + Math.sin(ph * 3) * 0.12; armLx = -0.7; armRz = 0.2; break;
+            armRX = -0.50 + Math.sin(ph * 3) * 0.04; armRZ = -0.16;
+            elbowR = -1.10 + Math.sin(ph * 3) * 0.08;
+            armLX = -0.42; armLZ = 0.18; elbowL = -1.02;
+            headPitch = 0.22; leanX = 0.05; headYaw = Math.sin(ph * 0.6) * 0.05; break;
           case 'patrol':
-            armRx = -1.3 + Math.sin(ph * 0.7) * 0.22; armLx = 0.12 + Math.sin(ph * 0.7) * 0.16; armRz = 0.28; break;
+            armRX = -0.38 + Math.sin(ph * 0.7) * 0.04; armRZ = -0.32;
+            elbowR = -1.9 + Math.sin(ph * 0.7) * 0.05;
+            armLX = 0.12 + Math.sin(ph * 0.7) * 0.18; armLZ = -0.06;
+            elbowL = -0.25 + Math.sin(ph * 0.7) * 0.1;
+            headPitch = 0.0; leanX = 0.02; headYaw = Math.sin(time * 0.9 + seed) * 0.12; break;
           case 'spray':
-            armLx = armRx = -1.08 + Math.sin(ph * 1.3) * 0.05; armLz = -0.2; armRz = 0.2; break;
+            armLX = armRX = -0.98 + Math.sin(ph * 1.3) * 0.03;
+            armLZ = 0.16; armRZ = -0.16;
+            elbowL = elbowR = -0.52;
+            headPitch = 0.04; leanX = 0.07; headYaw = 0; break;
           case 'stir':
-            armRx = -1.02 + Math.sin(ph) * 0.1; armRz = 0.22 + Math.cos(ph) * 0.14; armLx = -0.5; break;
+            armRX = -0.55 + Math.sin(ph) * 0.05; armRZ = -0.18;
+            elbowR = -1.0 + Math.sin(ph) * 0.12;
+            armLX = -0.42 + Math.sin(ph * 0.6) * 0.03; armLZ = 0.20;
+            elbowL = -1.0 + Math.cos(ph) * 0.06;
+            headPitch = 0.18; leanX = 0.05; headYaw = 0; break;
           case 'serve':
-            armRx = -1.35 + Math.sin(ph) * 0.05; armRz = 0.26; armLx = -0.2 + Math.sin(ph * 0.6) * 0.1; break;
+            armRX = -0.92 + Math.sin(ph) * 0.04; armRZ = -0.16;
+            elbowR = -0.58;
+            armLX = -0.25 + Math.sin(ph * 0.6) * 0.06; armLZ = 0.05;
+            elbowL = -0.35;
+            headPitch = 0.04; leanX = 0.04; headYaw = 0; break;
           case 'stock':
-            armLx = -1.05 + Math.sin(ph) * 0.45; armRx = -0.78; armLz = -0.16; break;
+            armLX = armRX = -0.62 + Math.sin(ph) * 0.18;
+            armLZ = 0.14; armRZ = -0.14;
+            elbowL = elbowR = -0.95 + Math.cos(ph) * 0.10;
+            headPitch = 0.06; leanX = 0.04; headYaw = 0; break;
           case 'sort':
-            armRx = -1.0 + Math.sin(ph * 1.5) * 0.22; armLx = -0.8 + Math.sin(ph * 1.5 + 3) * 0.12; break;
+            armRX = -0.55 + Math.sin(ph * 1.5) * 0.15; armRZ = -0.16;
+            elbowR = -1.0 + Math.sin(ph * 1.5 + 1) * 0.12;
+            armLX = -0.55 + Math.sin(ph * 1.5 + Math.PI) * 0.15; armLZ = 0.16;
+            elbowL = -1.0 + Math.sin(ph * 1.5 + 2) * 0.12;
+            headPitch = 0.16; leanX = 0.04; headYaw = 0; break;
           case 'repair':
-            armRx = -0.98 + Math.sin(ph * 2.2) * 0.22; armRz = 0.18 + Math.sin(ph * 2.2) * 0.18; armLx = -0.82; break;
+            armRX = -0.62 + Math.sin(ph * 2.2) * 0.12; armRZ = -0.16;
+            elbowR = -1.02 + Math.sin(ph * 2.2) * 0.18;
+            armLX = -0.58; armLZ = 0.18;
+            elbowL = -1.08 + Math.cos(ph) * 0.04;
+            headPitch = 0.20; leanX = 0.05; headYaw = 0; break;
           case 'hammer':
-            armRx = -1.65 + s * 0.95; armRz = 0.14; armLx = -0.55; break;
-          default: break;
+            armRX = -1.35 + s * 0.68; armRZ = -0.16;
+            elbowR = -0.62 + s * 0.18;
+            armLX = -0.38; armLZ = 0.22; elbowL = -0.92;
+            headPitch = 0.08; leanX = 0.05 + Math.max(0, s) * 0.03; headYaw = 0; break;
+          default:
+            armLX = armRX = -0.55; armLZ = 0.13; armRZ = -0.13;
+            elbowL = elbowR = -1.0; headPitch = 0.12; headYaw = 0;
         }
-        // Keep tool colors in sync with the active style.
-        if (npc._toolKey !== style.key) {
-          npc._toolKey = style.key;
-          this.toolMesh.setColorAt(i, _c.set(style.color));
-          this.toolHeadMesh.setColorAt(i, _c.set(style.headColor));
-          toolColorDirty = true;
-        }
-      } else if (npc._toolOn) {
-        this.toolMesh.setMatrixAt(i, ZERO);
-        this.toolHeadMesh.setMatrixAt(i, ZERO);
-        npc._toolOn = false;
       }
 
-      // torso, head, hair
-      this.setSimple(this.torsoMesh, i, _root, 0, 1.18, 0);
-      this.setSimple(this.headMesh, i, _root, 0, headY, 0.015 + headX);
-      if (lod === 0) {
-        _loc.compose(_p.set(0, headY + 0.023, -0.022 + headX), _q.identity(), _s.set(1.06, 1.0, 1.08));
-        _out.multiplyMatrices(_root, _loc); this.hairMesh.setMatrixAt(i, _out);
-      } else {
-        this.hairMesh.setMatrixAt(i, ZERO);
+      if (sit > 0.001) {
+        const sArmX = -0.18 + Math.sin(time * 1.2 + seed * 0.5) * 0.02;
+        armLX += (sArmX - armLX) * sit;
+        armRX += (sArmX - armRX) * sit;
+        armLZ += (0.10 - armLZ) * sit;
+        armRZ += (-0.10 - armRZ) * sit;
+        elbowL += (-0.52 - elbowL) * sit;
+        elbowR += (-0.52 - elbowR) * sit;
+        headPitch += (-0.03 - headPitch) * sit;
+        leanX += (0.045 - leanX) * sit;
       }
-      // legs
-      this.setLimb(this.legLMesh, i, _root, -0.125, 0.86, 0, swing, 0, 0, 0.43);
-      this.setLimb(this.legRMesh, i, _root, 0.125, 0.86, 0, -swing, 0, 0, 0.43);
-      // arms
-      this.setLimb(this.armLMesh, i, _root, -0.315, 1.435, 0, armLx, 0, armLz, 0.31);
-      this.setLimb(this.armRMesh, i, _root, 0.315, 1.435, 0, armRx, 0, armRz, 0.31);
+
+      const cycle = gaitCycle(run);
+      const amp = cycle * 0.25 * m * (1 - sit);
+      const liftH = (0.10 + 0.08 * run) * m * (1 - sit);
+      this._gaitFoot(phase, amp, liftH, run, _footL);
+      this._gaitFoot(phase + 0.5, amp, liftH, run, _footR);
+      const sitZ = 0.36;
+      const footLZ = _footL.z + (sitZ - _footL.z) * sit;
+      const footRZ = _footR.z + (sitZ - _footR.z) * sit;
+      const footLX = -0.13 - 0.01 * run * (1 - sit) - 0.02 * sit;
+      const footRX = 0.13 + 0.01 * run * (1 - sit) + 0.02 * sit;
+      const ankleYL = CIVIL_LIMBS.ankleY + _footL.lift * (1 - sit);
+      const ankleYR = CIVIL_LIMBS.ankleY + _footR.lift * (1 - sit);
+      const footLPitch = _footL.pitch * (1 - sit);
+      const footRPitch = _footR.pitch * (1 - sit);
+
+      // Hips dip on foot contact and rise at mid-stance, staying at or below rest
+      // height so the IK legs always reach the planted shoes.
+      const dip = 0.5 + 0.5 * Math.cos(TAU * 2 * phase);
+      const bob = -(0.050 + 0.032 * run) * m * dip;
+      const breath = -(0.5 - 0.5 * Math.sin(time * 1.7 + seed * 0.6)) * 0.0035 * (1 - m);
+      const bodyY = bob + moodBounce * (1 - sit) + moodDrop - 0.42 * sit;
+      const upperY = bodyY + breath;
+      const leanZ = clamp(npc.turnAmt || 0, -0.14, 0.14) * (0.35 + 0.65 * Math.max(m, run));
+
+      _e.set(0, npc.yaw, 0);
+      _q.setFromEuler(_e);
+      _p.set(npc.pos.x, ground, npc.pos.z);
+      _root.compose(_p, _q, _ONE);
+      // Upper body pivots around the hips; legs stay planted on the ground.
+      _mUpper.makeTranslation(0, upperY, 0);
+      _mTrans.makeTranslation(0, CIVIL_LIMBS.hipY, 0);
+      _e.set(leanX, 0, leanZ);
+      _mRot.makeRotationFromEuler(_e);
+      _mUpper.multiply(_mTrans).multiply(_mRot);
+      _mTrans.makeTranslation(0, -CIVIL_LIMBS.hipY, 0);
+      _mUpper.multiply(_mTrans);
+      _mUpperWorld.multiplyMatrices(_root, _mUpper);
+
+      _loc.makeTranslation(0, CIVIL_LIMBS.torsoY, 0);
+      _mTmp.multiplyMatrices(_mUpperWorld, _loc);
+      this.torsoMesh.setMatrixAt(i, _mTmp);
+
+      _e.set(headPitch, headYaw, 0);
+      _mHead.copy(_mUpperWorld);
+      _mRot.makeRotationFromEuler(_e);
+      _mTrans.makeTranslation(0, CIVIL_LIMBS.headY, 0);
+      _mHead.multiply(_mTrans).multiply(_mRot);
+      this.headMesh.setMatrixAt(i, _mHead);
+
       if (lod === 0) {
-        // hands, shoes, contact shadow and hand-anchored tools
-        this._placeHandShoe(i, _root, swing, -swing, armLx, armLz, armRx, armRz);
-        _loc.compose(_p.set(npc.pos.x, ground + 0.035, npc.pos.z), _q.identity(), _s.set(1.05, 1, 1.05));
+        const hs = Math.max(0, Math.min(this.hairMeshes.length - 1, npc.hairStyle | 0));
+        _loc.compose(_p.set(0, 0.012, -0.012), _q.identity(), _ONE);
+        _mTmp.multiplyMatrices(_mHead, _loc);
+        for (let k = 0; k < this.hairMeshes.length; k++) {
+          this.hairMeshes[k].setMatrixAt(i, k === hs ? _mTmp : ZERO);
+        }
+        this.faceMesh.setMatrixAt(i, _mHead);
+        _loc.compose(_p.set(0, 0.90, 0), _q.identity(), _s.set(0.405, 0.055, 0.285));
+        _mTmp.multiplyMatrices(_mUpperWorld, _loc);
+        this.trimMesh.setMatrixAt(i, _mTmp);
+      }
+
+      this._placeArm(i, _mUpperWorld, -1, armLX, armLZ, elbowL, 0, _handL);
+      this._placeArm(i, _mUpperWorld, 1, armRX, armRZ, elbowR, 0, _handR);
+      this._placeLegIK(i, _root, -1, bodyY, footLX, footLZ, ankleYL, footLPitch);
+      this._placeLegIK(i, _root, 1, bodyY, footRX, footRZ, ankleYR, footRPitch);
+
+      if (lod === 0) {
+        this._placeHand(i * 2, _handL, lod);
+        this._placeHand(i * 2 + 1, _handR, lod);
+        _loc.compose(_p.set(npc.pos.x, ground + 0.032, npc.pos.z), _q.identity(), _s.set(1.02 + 0.12 * sit, 1, 1.02 + 0.12 * sit));
         this.shadowMesh.setMatrixAt(i, _loc);
         if (working && style) {
-          this._poseTool(npc, i, _root, style, time);
+          if (npc._toolKey !== style.key) {
+            npc._toolKey = style.key;
+            this.toolMesh.setColorAt(i, _c.set(style.color));
+            this.toolHeadMesh.setColorAt(i, _c.set(style.headColor));
+            toolColorDirty = true;
+          }
+          this._poseTool(npc, i, style, time);
           npc._toolOn = true;
+        } else if (npc._toolOn) {
+          this.toolMesh.setMatrixAt(i, ZERO);
+          this.toolHeadMesh.setMatrixAt(i, ZERO);
+          npc._toolOn = false;
         }
       } else {
-        // Simplified LOD: torso/head/arms/legs only, no hair, hands, shoes,
-        // shadow or tools.
-        this.handMesh.setMatrixAt(i, ZERO);
-        this.shoeMesh.setMatrixAt(i, ZERO);
-        this.shadowMesh.setMatrixAt(i, ZERO);
-        this.toolMesh.setMatrixAt(i, ZERO);
-        this.toolHeadMesh.setMatrixAt(i, ZERO);
-        npc._toolOn = false;
+        if (npc._toolOn) {
+          this.toolMesh.setMatrixAt(i, ZERO);
+          this.toolHeadMesh.setMatrixAt(i, ZERO);
+          npc._toolOn = false;
+        }
       }
       npc._lodPrev = lod;
     }
@@ -1460,51 +1803,94 @@ export class Crowd {
     }
   }
 
-  setSimple(mesh, i, root, x, y, z) {
-    _loc.compose(_p.set(x, y, z), _q.identity(), _s.set(1, 1, 1));
-    _out.multiplyMatrices(root, _loc);
-    mesh.setMatrixAt(i, _out);
-  }
-
-  setLimb(mesh, i, root, px, py, pz, rx, ry, rz, down) {
-    _e.set(rx, ry, rz); _q.setFromEuler(_e);
-    _loc.compose(_p.set(px, py, pz), _q, _s.set(1, 1, 1));
-    _loc2.makeTranslation(0, -down, 0);
-    _out.multiplyMatrices(root, _loc).multiply(_loc2);
-    mesh.setMatrixAt(i, _out);
-  }
-
-  poseRagdoll(i, npc, time) {
+  poseRagdoll(i, npc, time, lod = 0) {
     const r = npc.rag;
-    _root.compose(npc.pos, r.quat, _s.set(1, 1, 1));
+    _root.compose(npc.pos, r.quat, _ONE);
     _loc2.makeTranslation(0, -0.9, 0);
     _root.multiply(_loc2);
     const tt = r.timer + r.seed;
-    this.setSimple(this.torsoMesh, i, _root, 0, 1.18, 0);
-    this.setSimple(this.headMesh, i, _root, 0, 1.605, 0);
-    _loc.compose(_p.set(0, 1.628, -0.022), _q.identity(), _s.set(1.06, 1, 1.08));
-    _out.multiplyMatrices(_root, _loc); this.hairMesh.setMatrixAt(i, _out);
     const kick = Math.max(0, 1 - r.timer * 0.35);
-    const legLx = 0.45 + Math.sin(tt * 8.5) * 0.75 * kick + 0.25;
-    const legRx = -0.4 + Math.cos(tt * 7.4) * 0.75 * kick - 0.1;
-    const armLx = -0.9 + Math.sin(tt * 9.2) * 0.6;
-    const armRx = -1.0 + Math.cos(tt * 8.1) * 0.6;
-    this.setLimb(this.legLMesh, i, _root, -0.125, 0.86, 0, legLx, 0, -0.28, 0.43);
-    this.setLimb(this.legRMesh, i, _root, 0.125, 0.86, 0, legRx, 0, 0.3, 0.43);
-    this.setLimb(this.armLMesh, i, _root, -0.315, 1.435, 0, armLx, 0, -1.15, 0.31);
-    this.setLimb(this.armRMesh, i, _root, 0.315, 1.435, 0, armRx, 0, 1.15, 0.31);
-    this._placeHandShoe(i, _root, legLx, legRx, armLx, -1.15, armRx, 1.15);
-    const gy = this.city.heightAt(npc.pos.x, npc.pos.z) + 0.035;
-    _loc.compose(_p.set(npc.pos.x, gy, npc.pos.z), _q.identity(), _s.set(1.15, 1, 1.15));
-    this.shadowMesh.setMatrixAt(i, _loc);
+
+    _loc.makeTranslation(0, CIVIL_LIMBS.torsoY, 0);
+    _mTmp.multiplyMatrices(_root, _loc);
+    this.torsoMesh.setMatrixAt(i, _mTmp);
+
+    _e.set(0.15 * Math.sin(tt * 3.1), 0.22 * Math.sin(tt * 2.2), 0.10 * Math.cos(tt * 2.4));
+    _mRot.makeRotationFromEuler(_e);
+    _mHead.copy(_root);
+    _mTrans.makeTranslation(0, CIVIL_LIMBS.headY, 0);
+    _mHead.multiply(_mTrans).multiply(_mRot);
+    this.headMesh.setMatrixAt(i, _mHead);
+
+    if (lod === 0) {
+      const hs = Math.max(0, Math.min(this.hairMeshes.length - 1, npc.hairStyle | 0));
+      _loc.compose(_p.set(0, 0.012, -0.012), _q.identity(), _ONE);
+      _mTmp.multiplyMatrices(_mHead, _loc);
+      for (let k = 0; k < this.hairMeshes.length; k++) {
+        this.hairMeshes[k].setMatrixAt(i, k === hs ? _mTmp : ZERO);
+      }
+      this.faceMesh.setMatrixAt(i, _mHead);
+      _loc.compose(_p.set(0, 0.90, 0), _q.identity(), _s.set(0.405, 0.055, 0.285));
+      _mTmp.multiplyMatrices(_root, _loc);
+      this.trimMesh.setMatrixAt(i, _mTmp);
+    }
+
+    const armLX = -0.9 + Math.sin(tt * 9.2) * 0.65;
+    const armRX = -1.0 + Math.cos(tt * 8.1) * 0.65;
+    const armLZ = -1.15 + Math.sin(tt * 6.1) * 0.25;
+    const armRZ = 1.15 + Math.cos(tt * 5.8) * 0.25;
+    const elbowL = -0.25 - Math.max(0, Math.sin(tt * 7.3)) * 0.85 * kick;
+    const elbowR = -0.25 - Math.max(0, Math.cos(tt * 6.7)) * 0.85 * kick;
+    this._placeArm(i, _root, -1, armLX, armLZ, elbowL, 0, _handL);
+    this._placeArm(i, _root, 1, armRX, armRZ, elbowR, 0, _handR);
+    if (lod === 0) {
+      this._placeHand(i * 2, _handL, lod);
+      this._placeHand(i * 2 + 1, _handR, lod);
+    }
+
+    const hipLX = 0.45 + Math.sin(tt * 8.5) * 0.75 * kick + 0.25;
+    const hipRX = -0.4 + Math.cos(tt * 7.4) * 0.75 * kick - 0.1;
+    const kneeL = 0.30 + Math.max(0, Math.sin(tt * 6.8)) * 0.90 * kick;
+    const kneeR = 0.30 + Math.max(0, Math.cos(tt * 5.9)) * 0.90 * kick;
+    this._chain(
+      this.legUpMesh, this.legLoMesh, i * 2, _root,
+      -CIVIL_LIMBS.hipX, CIVIL_LIMBS.hipY, 0,
+      [0.16, 0, 0.175], CIVIL_LIMBS.upperLeg, [0.145, 0, 0.16], CIVIL_LIMBS.lowerLeg,
+      hipLX, -0.28, kneeL, 0, _mTmp3,
+    );
+    _loc.compose(_p.set(0, -0.05, 0.055), _q.identity(), _s.set(0.17, 0.10, 0.27));
+    _mTmp.multiplyMatrices(_mTmp3, _loc);
+    this.footMesh.setMatrixAt(i * 2, _mTmp);
+    this._chain(
+      this.legUpMesh, this.legLoMesh, i * 2 + 1, _root,
+      CIVIL_LIMBS.hipX, CIVIL_LIMBS.hipY, 0,
+      [0.16, 0, 0.175], CIVIL_LIMBS.upperLeg, [0.145, 0, 0.16], CIVIL_LIMBS.lowerLeg,
+      hipRX, 0.30, kneeR, 0, _mTmp3,
+    );
+    _loc.compose(_p.set(0, -0.05, 0.055), _q.identity(), _s.set(0.17, 0.10, 0.27));
+    _mTmp.multiplyMatrices(_mTmp3, _loc);
+    this.footMesh.setMatrixAt(i * 2 + 1, _mTmp);
+
+    this.toolMesh.setMatrixAt(i, ZERO);
+    this.toolHeadMesh.setMatrixAt(i, ZERO);
+    npc._toolOn = false;
+    if (lod === 0) {
+      const gy = this.city.heightAt(npc.pos.x, npc.pos.z) + 0.035;
+      _loc.compose(_p.set(npc.pos.x, gy, npc.pos.z), _q.identity(), _s.set(1.15, 1, 1.15));
+      this.shadowMesh.setMatrixAt(i, _loc);
+    }
   }
 
   hideAt(i, npc) {
-    if (npc.hiddenDrawn) return;
-    for (const m of this.partMeshes) m.setMatrixAt(i, ZERO);
-    npc.hiddenDrawn = true;
-    npc._toolOn = false;
-    npc._lodPrev = -1;
+    if (npc && npc.hiddenDrawn) return;
+    this._zeroDetailed(i);
+    this.silBodyMesh.setMatrixAt(i, ZERO);
+    this.silHeadMesh.setMatrixAt(i, ZERO);
+    if (npc) {
+      npc.hiddenDrawn = true;
+      npc._toolOn = false;
+      npc._lodPrev = -1;
+    }
   }
 
   // ------------------------------------------------------------- info
