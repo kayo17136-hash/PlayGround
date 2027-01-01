@@ -21,6 +21,26 @@ const SUBS = {
 
 const AWNING_TYPES = new Set(['restaurant', 'market', 'bookshop', 'cafe', 'fashion', 'electronics', 'pharmacy', 'dealership', 'bank', 'clinic', 'hospital']);
 
+const GROUND_SLAB_TOP = 0.16;
+
+// Stairwell geometry shared by every building with more than one floor.
+// Two 1.2 m flights sit side by side in a U around a 1.2 m mid-floor landing.
+const STAIR = {
+  flightW: 1.2,
+  landingD: 1.2,
+  landingThick: 0.18,
+  tread: 0.26,
+  maxRise: 0.2,
+  headroom: 2.4,
+  backGap: 0.16,
+  groundTop: GROUND_SLAB_TOP,
+  railCenter: 0.95,
+  postH: 1.0,
+  postW: 0.055,
+  railW: 0.065,
+  railColor: '#4d5769',
+};
+
 export class City {
   constructor(scene, renderer, camera) {
     this.scene = scene;
@@ -251,9 +271,10 @@ export class City {
     });
   }
 
-  addBlock(b, lx, ly, lz, sx, sy, sz, colorIn, kind = 'wall') {
+  addBlock(b, lx, ly, lz, sx, sy, sz, colorIn, kind = 'wall', rx = 0) {
     const color = typeof colorIn === 'string' ? this.col(colorIn) : colorIn;
-    const local = new THREE.Matrix4().compose(new THREE.Vector3(lx, ly, lz), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz));
+    const quat = rx ? new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), rx) : new THREE.Quaternion();
+    const local = new THREE.Matrix4().compose(new THREE.Vector3(lx, ly, lz), quat, new THREE.Vector3(sx, sy, sz));
     const baseMatrix = new THREE.Matrix4().multiplyMatrices(b.matrix, local);
     const world = new THREE.Vector3(lx, ly, lz).applyMatrix4(b.matrix);
     const rec = {
@@ -319,6 +340,130 @@ export class City {
     const id = this.lightRecs.length;
     this.lightRecs.push(rec);
     b.lightIds.push(id);
+  }
+
+  // One U-shaped stairwell in the back-right inside corner. Both flights share
+  // the same footprint on every storey: left flight climbs toward the back
+  // wall to the mid-height landing, right flight returns to the upper floor.
+  buildStairs(b, levels, innerMin, innerMax) {
+    const floors = b.floors;
+    if (floors <= 1) { b.stairwell = null; return; }
+    const FW = STAIR.flightW, LD = STAIR.landingD, TREAD = STAIR.tread;
+    const x1 = innerMax, x0 = x1 - FW * 2;
+    const z0 = innerMin + STAIR.backGap;
+    let maxHalf = 0;
+    for (let k = 0; k < floors - 1; k++) {
+      const baseY = k === 0 ? STAIR.groundTop : levels[k];
+      maxHalf = Math.max(maxHalf, (levels[k + 1] - baseY) / 2);
+    }
+    const steps = Math.max(1, Math.ceil(maxHalf / STAIR.maxRise - 1e-6));
+    const flightDepth = steps * TREAD;
+    const zLand = z0 + LD;
+    const z1 = zLand + flightDepth;
+    const stairDepth = z1 - z0;
+    const railCol = STAIR.railColor;
+    const runs = [];
+    const ramps = [];
+    const addFlightRail = (xEdge, lowY, highY, lowAtZ1) => {
+      const angle = Math.atan2(highY - lowY, flightDepth) * (lowAtZ1 ? 1 : -1);
+      const length = Math.hypot(flightDepth, highY - lowY) + 0.04;
+      const avgY = (lowY + highY) / 2;
+      const zMid = (zLand + z1) / 2;
+      this.addBlock(b, xEdge, avgY + STAIR.railCenter, zMid, STAIR.railW, STAIR.railW, length, railCol, 'rail', angle);
+      for (const f of [0.06, 0.94]) {
+        const z = lowAtZ1 ? z1 - f * flightDepth : zLand + f * flightDepth;
+        const ySurf = lowY + f * (highY - lowY);
+        const bottom = ySurf - 0.15, top = ySurf + STAIR.railCenter + 0.05;
+        this.addBlock(b, xEdge, (bottom + top) / 2, z, STAIR.postW, top - bottom, STAIR.postW, railCol, 'rail');
+      }
+    };
+    for (let k = 0; k < floors - 1; k++) {
+      const baseY = k === 0 ? STAIR.groundTop : levels[k];
+      const topY = levels[k + 1];
+      const half = (topY - baseY) / 2;
+      const midY = baseY + half;
+      const rise = half / steps;
+      const xL0 = x0, xL1 = x0 + FW, xR0 = xL1, xR1 = x1;
+      // mid-height landing against the back wall
+      this.addBlock(b, (x0 + x1) / 2, midY - STAIR.landingThick / 2, (z0 + zLand) / 2,
+        x1 - x0, STAIR.landingThick, LD, b.floor, 'stair');
+      // two side-by-side flights, each exactly half a storey high
+      for (let i = 1; i <= steps; i++) {
+        const top = baseY + rise * i;
+        const zcL = z1 - (i - 0.5) * TREAD;
+        this.addBlock(b, (xL0 + xL1) / 2, (baseY + top) / 2, zcL, FW, top - baseY, TREAD, b.inner, 'stair');
+        const top2 = midY + rise * i;
+        const zcR = zLand + (i - 0.5) * TREAD;
+        this.addBlock(b, (xR0 + xR1) / 2, (midY + top2) / 2, zcR, FW, top2 - midY, TREAD, b.inner, 'stair');
+      }
+      // rails: both sides of both flights + outer landing edges
+      const post = STAIR.postW / 2;
+      addFlightRail(xL0 + post, baseY, midY, true);
+      addFlightRail(xL1 - post, baseY, midY, true);
+      addFlightRail(xR0 + post, midY, topY, false);
+      addFlightRail(xR1 - post, midY, topY, false);
+      for (const xEdge of [xL0 + post, xR1 - post]) {
+        this.addBlock(b, xEdge, midY + STAIR.railCenter, (z0 + zLand) / 2, STAIR.railW, STAIR.railW, LD, railCol, 'rail');
+        for (const zPost of [z0 + post, zLand - post]) {
+          this.addBlock(b, xEdge, midY + STAIR.postH / 2, zPost, STAIR.postW, STAIR.postH, STAIR.postW, railCol, 'rail');
+        }
+      }
+      const flightL = {
+        side: 'left', index: 0, x0: xL0, x1: xL1, z0: zLand, z1, yLow: baseY, yHigh: midY,
+        height: half, width: FW, steps, rise, tread: TREAD, lowAt: 'z1',
+      };
+      const flightR = {
+        side: 'right', index: 1, x0: xR0, x1: xR1, z0: zLand, z1, yLow: midY, yHigh: topY,
+        height: half, width: FW, steps, rise, tread: TREAD, lowAt: 'z0',
+      };
+      runs.push({
+        floor: k, baseY, midY, topY, half, steps, rise, tread: TREAD,
+        footprint: { x0, x1, z0, z1, width: FW * 2, depth: stairDepth },
+        landing: { x0, x1, z0, z1: zLand, y: midY, thickness: STAIR.landingThick },
+        flights: [flightL, flightR],
+      });
+      ramps.push(
+        { kind: 'flight', side: 'left', run: k, x0: xL0, x1: xL1, z0: zLand, z1, yLow: baseY, yHigh: midY, lowAt: 'z1' },
+        { kind: 'flight', side: 'right', run: k, x0: xR0, x1: xR1, z0: zLand, z1, yLow: midY, yHigh: topY, lowAt: 'z0' },
+        { kind: 'landing', side: 'landing', run: k, x0, x1, z0, z1: zLand, yLow: midY, yHigh: midY, lowAt: null },
+      );
+    }
+    // guards on every upper floor around the open well
+    for (let k = 1; k < floors; k++) {
+      const y = levels[k];
+      const gx = x0 - 0.04;
+      this.addBlock(b, gx, y + STAIR.railCenter, (z0 + z1) / 2, STAIR.railW, STAIR.railW, stairDepth, railCol, 'rail');
+      for (const f of [0.03, 0.5, 0.97]) {
+        this.addBlock(b, gx, y + STAIR.postH / 2, z0 + f * stairDepth, STAIR.postW, STAIR.postH, STAIR.postW, railCol, 'rail');
+      }
+      if (k === floors - 1) {
+        // top storey has no further flight: guard the empty left-lane front edge
+        const gz = z1 + 0.04;
+        this.addBlock(b, x0 + FW / 2, y + STAIR.railCenter, gz, FW, STAIR.railW, STAIR.railW, railCol, 'rail');
+        for (const px of [x0 + STAIR.postW / 2, x0 + FW - STAIR.postW / 2]) {
+          this.addBlock(b, px, y + STAIR.postH / 2, gz, STAIR.postW, STAIR.postH, STAIR.postW, railCol, 'rail');
+        }
+      }
+    }
+    b.stairwell = {
+      corner: 'back-right',
+      flightWidth: FW,
+      width: FW * 2,
+      depth: stairDepth,
+      landingDepth: LD,
+      steps,
+      maxRise: STAIR.maxRise,
+      requiredHeadroom: STAIR.headroom,
+      minHeadroom: b.H - levels[floors - 1],
+      footprint: { x0, x1, z0, z1, width: FW * 2, depth: stairDepth },
+      landingZ: zLand,
+      flightZ0: zLand,
+      flightZ1: z1,
+      runs,
+      ramps,
+    };
+    b.ramps = ramps;
+    b.stairs = b.stairwell;
   }
 
   generateBuilding(b) {
@@ -389,29 +534,20 @@ export class City {
 
     // ---- interior
     const innerMin = -(s / 2 - t), innerMax = s / 2 - t, innerW = innerMax - innerMin;
-    this.addBlock(b, 0, 0.08, 0, innerW, 0.16, innerW, b.floor, 'floor');
+    this.addBlock(b, 0, GROUND_SLAB_TOP / 2, 0, innerW, GROUND_SLAB_TOP, innerW, b.floor, 'floor');
+    this.buildStairs(b, levels, innerMin, innerMax);
     for (let k = 1; k < floors; k++) {
       const by = levels[k] - 0.1;
-      const holeW = Math.min(2.3, innerW * 0.32), holeD = Math.min(3.0, innerW * 0.42);
-      const hx0 = innerMax - holeW, hz0 = innerMin, hz1 = hz0 + holeD;
-      // left of stair hole
-      const wA = hx0 - innerMin;
-      this.addBlock(b, (innerMin + hx0) / 2, by, (innerMin + innerMax) / 2, wA, 0.2, innerW, b.floor, 'floor');
-      // strip in front of hole
-      const dA = innerMax - hz1;
-      if (dA > 0.15) this.addBlock(b, (hx0 + innerMax) / 2, by, (hz1 + innerMax) / 2, holeW, 0.2, dA, b.floor, 'floor');
-    }
-    // stairs
-    for (let k = 0; k < floors - 1; k++) {
-      const baseY = k === 0 ? 0.14 : levels[k];
-      const topY = levels[k + 1];
-      const holeW = Math.min(2.3, innerW * 0.32), holeD = Math.min(3.0, innerW * 0.42);
-      const hx0 = innerMax - holeW, hz0 = innerMin;
-      const steps = 7, rise = (topY - baseY) / steps, run = holeD / steps;
-      for (let i = 1; i <= steps; i++) {
-        const h = rise * i;
-        this.addBlock(b, hx0 + holeW / 2, baseY + h / 2, hz0 + (i - 0.5) * run, holeW - 0.22, h, run + 0.01, b.inner, 'stair');
-      }
+      const fp = b.stairwell.footprint;
+      // slab left of the stair opening
+      const wA = fp.x0 - innerMin;
+      this.addBlock(b, (innerMin + fp.x0) / 2, by, (innerMin + innerMax) / 2, wA, 0.2, innerW, b.floor, 'floor');
+      // slab in front of the stair opening
+      const dA = innerMax - fp.z1;
+      if (dA > 0.01) this.addBlock(b, (fp.x0 + innerMax) / 2, by, (fp.z1 + innerMax) / 2, fp.x1 - fp.x0, 0.2, dA, b.floor, 'floor');
+      // narrow strip behind the landing up to the back wall
+      const dB = fp.z0 - innerMin;
+      if (dB > 0.01) this.addBlock(b, (fp.x0 + innerMax) / 2, by, (innerMin + fp.z0) / 2, fp.x1 - fp.x0, 0.2, dB, b.floor, 'floor');
     }
     // accent walls + ceiling lights
     for (let k = 0; k < floors; k++) {
@@ -1006,6 +1142,45 @@ export class City {
       z = clamp(z, -WORLD.edge, WORLD.edge);
     }
     pos.x = x; pos.z = z;
+  }
+
+  // Smooth ramp collision for every stair flight/landing. Coordinates are world
+  // x/z; referenceY resolves which storey's stairwell is under the character.
+  stairSurfaceAt(wx, wz, referenceY = 0) {
+    let best = null;
+    const MAX_UP = 0.48, MAX_DOWN = 1.35, EPS = 1e-5;
+    for (const b of this.buildings) {
+      if (!b.active || !b.stairwell) continue;
+      if (Math.abs(wx - b.x) > b.size || Math.abs(wz - b.z) > b.size) continue;
+      const dx = wx - b.x, dz = wz - b.z;
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+      const fp = b.stairwell.footprint;
+      if (lx < fp.x0 - 0.05 || lx > fp.x1 + 0.05 || lz < fp.z0 - 0.05 || lz > fp.z1 + 0.05) continue;
+      for (const r of b.stairwell.ramps) {
+        if (lx < r.x0 - EPS || lx > r.x1 + EPS || lz < r.z0 - EPS || lz > r.z1 + EPS) continue;
+        let h;
+        if (r.kind === 'landing') h = r.yLow;
+        else {
+          const t = r.lowAt === 'z1'
+            ? (r.z1 - lz) / (r.z1 - r.z0)
+            : (lz - r.z0) / (r.z1 - r.z0);
+          h = r.yLow + (r.yHigh - r.yLow) * clamp(t, 0, 1);
+        }
+        if (h < referenceY - MAX_DOWN || h > referenceY + MAX_UP) continue;
+        const score = Math.abs(h - referenceY);
+        if (!best || score < best.score) {
+          best = { y: h, kind: r.kind, side: r.side, run: r.run, building: b, ramp: r, score };
+        }
+      }
+    }
+    if (!best) return null;
+    return { y: best.y, kind: best.kind, side: best.side, run: best.run, building: best.building, ramp: best.ramp };
+  }
+
+  rampHeightAt(wx, wz, referenceY = 0) {
+    const hit = this.stairSurfaceAt(wx, wz, referenceY);
+    return hit ? hit.y : null;
   }
 
   insideWall(x, z, margin = 0.25) {
