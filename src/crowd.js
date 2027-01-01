@@ -55,9 +55,9 @@ export class Crowd {
       return m;
     };
     const n = WORLD.npcCount;
-    const torsoMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    const torsoMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const skinMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const hairMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.torsoMesh = mk(new THREE.BoxGeometry(0.48, 0.64, 0.28), torsoMat, n);
     this.headMesh = mk(new THREE.SphereGeometry(0.195, 10, 8), skinMat, n);
     this.hairMesh = mk(new THREE.SphereGeometry(0.205, 10, 6, 0, TAU, 0, Math.PI * 0.62), hairMat, n);

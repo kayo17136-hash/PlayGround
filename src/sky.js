@@ -125,7 +125,7 @@ export class SkySystem {
       uniforms: this.uniforms, vertexShader: skyVert, fragmentShader: skyFrag,
       side: THREE.BackSide, depthWrite: false, fog: false,
     });
-    this.dome = new THREE.Mesh(new THREE.SphereGeometry(420, 32, 20), this.skyMat);
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(250, 32, 20), this.skyMat);
     this.dome.frustumCulled = false;
     this.dome.renderOrder = -10;
     scene.add(this.dome);
@@ -139,7 +139,7 @@ export class SkySystem {
     this.ambient = new THREE.AmbientLight(0x93a6d8, 0.22);
     scene.add(this.ambient);
 
-    this.fog = new THREE.Fog(0xbfe3fb, 105, 310);
+    this.fog = new THREE.Fog(0xbfe3fb, WORLD.fogNear, WORLD.cameraFar);
     scene.fog = this.fog;
 
     // 18 stylised clouds = 54 instanced blobs.
@@ -224,7 +224,7 @@ export class SkySystem {
 
     const fogCol = this._fogCol.copy(NIGHT.fog).lerp(DAY.fog, daylight).lerp(this._fogDawn, twilight * 0.55);
     this.fog.color.copy(fogCol);
-    this.fog.far = lerp(260, 310, daylight);
+    this.fog.far = WORLD.cameraFar;
 
     this.hemi.intensity = lerp(0.52, 1.22, daylight);
     this.hemi.color.set(0xbfd4ff).lerp(this._hemiDay, daylight);

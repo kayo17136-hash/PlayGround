@@ -38,15 +38,15 @@ function buildTreesAndFlowers(city) {
   for (const x of mids) { trees.push({ x, z: -edge, rot: 0, type: 'green', scale: 1.05 + rnd() * 0.25 }); trees.push({ x, z: edge, rot: 0, type: 'green', scale: 1.05 + rnd() * 0.25 }); }
   for (const z of mids) { trees.push({ x: -edge, z, rot: 0, type: 'green', scale: 1.05 + rnd() * 0.25 }); trees.push({ x: edge, z, rot: 0, type: 'green', scale: 1.08 + rnd() * 0.25 }); }
 
-  const concrete = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+  const concrete = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const planterGeo = new THREE.BoxGeometry(1, 1, 1);
   const planterMesh = new THREE.InstancedMesh(planterGeo, concrete, trees.length);
-  const soilMat = new THREE.MeshStandardMaterial({ color: 0x5a4334, roughness: 1 });
+  const soilMat = new THREE.MeshLambertMaterial({ color: 0x5a4334 });
   const soilMesh = new THREE.InstancedMesh(planterGeo, soilMat, trees.length);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4c37, roughness: 0.95 });
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6e4c37 });
   const trunkGeo = new THREE.CylinderGeometry(0.17, 0.27, 1, 6);
   const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
-  const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+  const crownMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
   const crownGeo = new THREE.IcosahedronGeometry(1, 1);
   const crownMesh = new THREE.InstancedMesh(crownGeo, crownMat, trees.length * 3);
   for (const m of [planterMesh, soilMesh, trunkMesh, crownMesh]) { m.frustumCulled = false; scene.add(m); }
@@ -92,7 +92,7 @@ function buildTreesAndFlowers(city) {
   // Flower beds around the statue (decorative blocks + tiny blossom instances)
   const FLOWER_COLORS = ['#ff6b8b', '#ffd166', '#ff8e5a', '#f6f1ff', '#c78bff', '#ff5c7a'];
   const flowerGeo = new THREE.IcosahedronGeometry(0.17, 0);
-  const flowerMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, flatShading: true });
+  const flowerMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
   const perBed = 9;
   const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, 8 * perBed);
   flowerMesh.frustumCulled = false;
@@ -127,11 +127,11 @@ function buildStatue(city) {
   const g = new THREE.Group();
   g.name = 'Statue';
   const mats = {
-    stoneD: new THREE.MeshStandardMaterial({ color: 0x7c8696, roughness: 0.86 }),
-    stoneL: new THREE.MeshStandardMaterial({ color: 0xc3c8d1, roughness: 0.88 }),
-    bronze: new THREE.MeshStandardMaterial({ color: 0xc89a52, roughness: 0.42, metalness: 0.62 }),
-    bronzeD: new THREE.MeshStandardMaterial({ color: 0x8b6735, roughness: 0.5, metalness: 0.58 }),
-    patina: new THREE.MeshStandardMaterial({ color: 0x4f9182, roughness: 0.68, metalness: 0.28, side: THREE.DoubleSide }),
+    stoneD: new THREE.MeshLambertMaterial({ color: 0x7c8696 }),
+    stoneL: new THREE.MeshLambertMaterial({ color: 0xc3c8d1 }),
+    bronze: new THREE.MeshLambertMaterial({ color: 0xc89a52 }),
+    bronzeD: new THREE.MeshLambertMaterial({ color: 0x8b6735 }),
+    patina: new THREE.MeshLambertMaterial({ color: 0x4f9182, side: THREE.DoubleSide }),
     glow: new THREE.MeshBasicMaterial({ color: 0xffe17c, toneMapped: false }),
   };
   // Static statue parts are merged per material (6 draw calls instead of ~30).
@@ -239,7 +239,7 @@ function buildLamps(city) {
     const a = (22.5 + k * 45) * Math.PI / 180;
     defs.push({ a, x: Math.cos(a) * 20.95, z: Math.sin(a) * 20.95 });
   }
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2f3747, roughness: 0.7, metalness: 0.35 });
+  const poleMat = new THREE.MeshLambertMaterial({ color: 0x2f3747 });
   const poleMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.075, 0.14, 5.65, 7), poleMat, defs.length);
   const armMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), poleMat, defs.length);
   city.lampHeadMat = new THREE.MeshBasicMaterial({ color: 0xfff0c2, toneMapped: false });
@@ -290,7 +290,7 @@ function buildPolesAndCables(city) {
       poles.push(line.axis === 'h' ? { x: t, z: line.at, axis: 'h' } : { x: line.at, z: t, axis: 'v' });
     }
   }
-  const wood = new THREE.MeshStandardMaterial({ color: 0x55483f, roughness: 0.95 });
+  const wood = new THREE.MeshLambertMaterial({ color: 0x55483f });
   const poleGeo = new THREE.CylinderGeometry(0.13, 0.19, 8.3, 6);
   const poleMesh = new THREE.InstancedMesh(poleGeo, wood, poles.length);
   const armGeo = new THREE.BoxGeometry(1, 1, 1);
