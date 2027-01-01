@@ -75,7 +75,12 @@
               <input id="moveSpeed" class="slider" type="range" min="0.5" max="2" step="0.1" value="1">
               <output id="moveSpeedOut" for="moveSpeed">1.0×</output>
             </div>
-            <p class="panel-note">Voo livre: o joystick move na direção do olhar (sobe, desce e para os lados). Arraste com 1 dedo fora do joystick para girar a câmera. Pinça para frente e para trás. FOV 65° fixo.</p>
+            <div class="field">
+              <label for="camSens">Sensibilidade da rotação</label>
+              <input id="camSens" class="slider" type="range" min="0.002" max="0.009" step="0.0005" value="0.0045">
+              <output id="camSensOut" for="camSens">0,0045</output>
+            </div>
+            <p class="panel-note">Voo livre: o joystick move na direção do olhar (sobe, desce e para os lados). Arraste com 1 dedo fora do joystick para girar a câmera. Pinça para frente e para trás. Joystick e pinça 30% mais rápidos. FOV 65° fixo.</p>
           </div>
 
           <div class="panel" data-panel="acoes">

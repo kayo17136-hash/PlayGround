@@ -13,11 +13,15 @@ const $ = id => document.getElementById(id);
 // roll; the camera has no target/pivot and passes through walls (except the
 // ground). FOV stays fixed at WORLD.fov (65).
 const CAMERA = {
-  sensitivity: 0.003,
+  sensitivity: 0.0045,
   maxPitch: 89 * Math.PI / 180,
   speed: 12,
   floorOffset: 0.45,
 };
+
+// Joystick and pinch navigation are 30% faster than the original baseline.
+const JOYSTICK_BOOST = 1.3;
+const PINCH_FACTOR = 0.06 * 1.3;
 
 // Camera poses (position + yaw/pitch) for the quick-view buttons.
 const VIEWS = {
@@ -50,6 +54,7 @@ class CameraRig {
     this.yaw = 0;
     this.pitch = 0;
     this.speed = 1;
+    this.sensitivity = CAMERA.sensitivity;
     this.moving = 0;
     this.applyView('home');
   }
@@ -76,10 +81,12 @@ class CameraRig {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
-  // One finger rotates the camera itself (radians per pixel = 0.003).
+  // One finger rotates the camera itself (default radians per pixel = 0.0045,
+  // adjustable from the camera panel).
   rotateBy(dxPx, dyPx) {
-    this.yaw -= dxPx * CAMERA.sensitivity;
-    this.pitch = clamp(this.pitch - dyPx * CAMERA.sensitivity, -CAMERA.maxPitch, CAMERA.maxPitch);
+    const s = this.sensitivity ?? CAMERA.sensitivity;
+    this.yaw -= dxPx * s;
+    this.pitch = clamp(this.pitch - dyPx * s, -CAMERA.maxPitch, CAMERA.maxPitch);
   }
 
   // Pinch / wheel moves along the gaze direction (positive = forward).
@@ -110,7 +117,7 @@ class CameraRig {
       // forward = look direction (vertical included), right = camera right
       const fx = -sy * cp, fy = sp, fz = -cy * cp;
       const rx = cy, rz = -sy;
-      const step = CAMERA.speed * this.speed * amt * dt;
+      const step = CAMERA.speed * this.speed * JOYSTICK_BOOST * amt * dt;
       this.pos.x += (fx * my + rx * mx) * step;
       this.pos.y += fy * my * step;
       this.pos.z += (fz * my + rz * mx) * step;
@@ -221,7 +228,7 @@ function bindCanvasGestures(canvas, rig, gameplay) {
     } else if (pointers.size >= 2) {
       // Pinch moves forward (spread) / backward (pinch together).
       const d = pinchDist();
-      const delta = (d - pinchPrev) * 0.06;
+      const delta = (d - pinchPrev) * PINCH_FACTOR;
       pinchPrev = d;
       if (gameplay && gameplay.hero) gameplay.zoomBy(delta);
       else rig.dollyBy(delta);
@@ -755,6 +762,18 @@ async function boot() {
   const refreshSpeedOut = () => { moveSpeedOut.textContent = Number(moveSpeed.value).toFixed(1).replace('.', ',') + '×'; };
   moveSpeed.addEventListener('input', () => { rig.speed = Number(moveSpeed.value); refreshSpeedOut(); });
   refreshSpeedOut();
+  const camSens = $('camSens'), camSensOut = $('camSensOut');
+  const refreshSensOut = () => { camSensOut.textContent = Number(camSens.value).toFixed(4).replace('.', ','); };
+  const applySensitivity = () => {
+    const v = Number(camSens.value) || CAMERA.sensitivity;
+    CAMERA.sensitivity = v;
+    rig.sensitivity = v;
+    gameplay.sensitivity = v;
+    refreshSensOut();
+  };
+  camSens.value = String(CAMERA.sensitivity);
+  applySensitivity();
+  camSens.addEventListener('input', applySensitivity);
 
   $('homeBtn').addEventListener('click', () => {
     if (gameplay.hero) { gameplay.exitHero(false); gameplay.clearSelection(); }

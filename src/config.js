@@ -207,9 +207,13 @@ const JOBS = [
   { title: 'Médico', work: 0, icon: '✚', color: '#e8f7f5' },
   { title: 'Enfermeira', work: 0, icon: '✚', color: '#d6f1ee' },
   { title: 'Enfermeiro', work: 0, icon: '✚', color: '#d6f1ee' },
-  { title: 'Engenheira', work: 1, icon: '◆', color: '#20345e' },
-  { title: 'Arquiteto', work: 1, icon: '◆', color: '#20345e' },
+  { title: 'Engenheira', work: 1, icon: '◆', color: '#20345e', role: 'architect' },
+  { title: 'Arquiteto', work: 1, icon: '◆', color: '#20345e', role: 'architect' },
+  { title: 'Arquiteta', work: 1, icon: '◆', color: '#25456e', role: 'architect' },
   { title: 'Designer', work: 1, icon: '◆', color: '#25456e' },
+  { title: 'Mestre de Obras', work: 1, icon: '⚒', color: '#5b6b85', role: 'builder' },
+  { title: 'Pedreiro', work: 1, icon: '⚒', color: '#5b6b85', role: 'builder' },
+  { title: 'Pedreira', work: 1, icon: '⚒', color: '#6d7b93', role: 'builder' },
   { title: 'Bancária', work: 4, icon: '¥', color: '#f3d47e' },
   { title: 'Bancário', work: 4, icon: '¥', color: '#f3d47e' },
   { title: 'Policial', work: 12, icon: '★', color: '#3d78d8' },
@@ -231,6 +235,7 @@ const JOBS = [
   { title: 'Mecânico', work: 18, icon: '➤', color: '#e23c3c' },
   { title: 'Vendedor tech', work: 25, icon: 'ϟ', color: '#28c2ff' },
   { title: 'Técnica de som', work: 25, icon: 'ϟ', color: '#28c2ff' },
+  { title: 'Eletricista', work: 1, icon: 'ϟ', color: '#6d7b93', role: 'builder' },
 ];
 
 const SHIRTS = ['#e85d5d', '#f2a541', '#44b78b', '#3f8fd8', '#9a6ad6', '#e56b9f', '#f0d264', '#48c2c9', '#e07b4f', '#7aa95c', '#c65b8a', '#6f8fe8', '#dc6b5a', '#4aa8a0', '#b58a55'];
@@ -275,6 +280,7 @@ export function makeResidents() {
       name: NAMES[i % NAMES.length],
       age: 19 + Math.floor(r() * 43),
       job: job.title,
+      jobRole: job.role || null,
       jobIcon: job.icon,
       jobColor: job.color,
       workId: job.work,
@@ -313,6 +319,7 @@ export const TOOL_DEFS = [
   { id: 'meteor', label: 'Meteoro', icon: '☄', color: '#ff5d3a', hint: 'Toque no mapa para chamar o meteoro' },
   { id: 'quake', label: 'Terremoto', icon: '≋', color: '#f2b84b', hint: 'Terremoto global em andamento', instant: true },
   { id: 'tornado', label: 'Tornado', icon: '🌀', color: '#8fd6e8', hint: 'Toque no mapa para soltar o tornado' },
+  { id: 'tsunami', label: 'Tsunami', icon: '🌊', color: '#4fb8ff', hint: 'Toque no mapa para chamar a onda' },
   { id: 'terrain', label: 'Moldar Terreno', icon: '⛰', color: '#8fd18a', hint: 'Arraste no mapa: ↑ sobe · ↓ afunda', terrain: true },
   { id: 'rebuild', label: 'Reconstruir', icon: '↻', color: '#7df0b0', hint: 'Cidade reconstruída!', instant: true },
 ];

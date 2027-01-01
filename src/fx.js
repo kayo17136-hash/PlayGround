@@ -19,10 +19,14 @@ export class FX {
     this._initSparks();
     this._initDust();
     this._initBolts();
+    this._initHazard();
+    this._initFlashes();
+    this._initMushrooms();
+    this._initCracks();
   }
 
   _initRings() {
-    const count = 26;
+    const count = 36;
     const geo = new THREE.RingGeometry(0.82, 1.0, 48).rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
@@ -53,7 +57,8 @@ export class FX {
   }
 
   _initSparks() {
-    this.sparkMax = 300;
+    // Hard cap: 40 pooled particles.
+    this.sparkMax = 40;
     const pos = new Float32Array(this.sparkMax * 3), col = new Float32Array(this.sparkMax * 3);
     for (let i = 0; i < this.sparkMax; i++) pos[i * 3 + 1] = -999;
     const geo = new THREE.BufferGeometry();
@@ -75,7 +80,8 @@ export class FX {
   burst(x, y, z, color = 0xffffff, count = 16, speed = 9, opts = {}) {
     const up = opts.up ?? 3, life = opts.life ?? 0.55, grav = opts.grav ?? 12, drag = opts.drag ?? 1.2;
     const c = _c.set(color);
-    for (let k = 0; k < count; k++) {
+    const n = Math.min(Math.round(count), 40);
+    for (let k = 0; k < n; k++) {
       const s = this.sparks[this._sparkCursor];
       this._sparkCursor = (this._sparkCursor + 1) % this.sparkMax;
       s.active = true; s.life = 0; s.max = life * (0.65 + Math.random() * 0.7);
@@ -88,7 +94,8 @@ export class FX {
   }
 
   _initDust() {
-    this.dustMax = 140;
+    // Hard cap: 40 pooled dust particles.
+    this.dustMax = 40;
     const pos = new Float32Array(this.dustMax * 3), col = new Float32Array(this.dustMax * 3);
     for (let i = 0; i < this.dustMax; i++) pos[i * 3 + 1] = -999;
     const geo = new THREE.BufferGeometry();
@@ -109,7 +116,8 @@ export class FX {
 
   dustPuff(x, y, z, count = 8, opts = {}) {
     const color = opts.color ?? 0xcfc6b8;
-    for (let k = 0; k < count; k++) {
+    const n = Math.min(Math.round(count), 40);
+    for (let k = 0; k < n; k++) {
       const s = this.dust[this._dustCursor];
       this._dustCursor = (this._dustCursor + 1) % this.dustMax;
       s.active = true; s.life = 0; s.max = (opts.life ?? 1.5) * (0.6 + Math.random() * 0.8);
@@ -120,6 +128,195 @@ export class FX {
       s.color.set(color).multiplyScalar(0.75 + Math.random() * 0.35);
       s.grow = opts.grow ?? 1.8;
     }
+  }
+
+  // ------------------------------------------------------------ hazard particles
+  // Shared 40-particle pool for all staged disaster, work and reconstruction
+  // effects (steam, water jets, foam, embers, smoke, sparks).
+  _initHazard() {
+    this.hazardMax = 40;
+    const pos = new Float32Array(this.hazardMax * 3), col = new Float32Array(this.hazardMax * 3);
+    for (let i = 0; i < this.hazardMax; i++) pos[i * 3 + 1] = -999;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.PointsMaterial({
+      size: 0.62, map: this.glowTex, vertexColors: true, transparent: true, opacity: 0.9,
+      blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true, toneMapped: false, alphaTest: 0.01,
+    });
+    this.hazardPoints = new THREE.Points(geo, mat);
+    this.hazardPoints.frustumCulled = false;
+    this.hazardPoints.renderOrder = 5;
+    this.scene.add(this.hazardPoints);
+    this.hazards = [];
+    for (let i = 0; i < this.hazardMax; i++) {
+      this.hazards.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), max: 1, life: 0, color: new THREE.Color(), grav: 0, drag: 1, fade: 1 });
+    }
+    this._hazardCursor = 0;
+  }
+
+  emitParticle(x, y, z, vx, vy, vz, opts = {}) {
+    const p = this.hazards[this._hazardCursor];
+    this._hazardCursor = (this._hazardCursor + 1) % this.hazardMax;
+    p.active = true; p.life = 0; p.max = (opts.life ?? 0.8) * (0.7 + Math.random() * 0.6);
+    p.pos.set(x, y, z);
+    p.vel.set(vx, vy, vz);
+    p.color.set(opts.color ?? 0xffffff).multiplyScalar(opts.bright ?? 1.05);
+    p.grav = opts.grav ?? 0;
+    p.drag = opts.drag ?? 1.4;
+    p.fade = opts.fade ?? 1;
+    return p;
+  }
+
+  _spreadEmit(count, x, y, z, baseVx, baseVy, baseVz, spread, opts) {
+    const n = Math.min(Math.round(count), this.hazardMax);
+    for (let i = 0; i < n; i++) {
+      const jx = (Math.random() - 0.5) * spread, jy = (Math.random() - 0.5) * spread, jz = (Math.random() - 0.5) * spread;
+      this.emitParticle(
+        x + jx * 0.35, y + Math.abs(jy) * 0.15, z + jz * 0.35,
+        baseVx + jx, baseVy + jy, baseVz + jz,
+        opts,
+      );
+    }
+  }
+
+  steam(x, y, z, count = 2) {
+    this._spreadEmit(count, x, y, z, 0, 1.5, 0, 0.55, { color: 0xeaf7ff, life: 1.1, grav: -0.55, drag: 1.6, bright: 0.9 });
+  }
+
+  waterJet(x, y, z, dx, dy, dz, count = 2, spread = 1.0) {
+    const n = Math.min(Math.round(count), 12);
+    for (let i = 0; i < n; i++) {
+      const sp = 10 + Math.random() * 4;
+      const j = (Math.random() - 0.5) * spread;
+      this.emitParticle(
+        x + (Math.random() - 0.5) * 0.15, y + (Math.random() - 0.5) * 0.12, z + (Math.random() - 0.5) * 0.15,
+        dx * sp + j * 0.8, dy * sp + 1.6 + Math.random() * 1.2, dz * sp + j * 0.8,
+        { color: Math.random() < 0.35 ? 0xffffff : 0x75d6ff, life: 0.75, grav: 9.5, drag: 0.15, bright: 1.15 },
+      );
+    }
+  }
+
+  foam(x, y, z, count = 3, opts = {}) {
+    const n = Math.min(Math.round(count), 12);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU, sp = (opts.speed ?? 1.8) * (0.4 + Math.random());
+      this.emitParticle(
+        x + (Math.random() - 0.5) * (opts.spread ?? 2.0), y + Math.random() * 0.5, z + (Math.random() - 0.5) * (opts.spread ?? 2.0),
+        (opts.vx ?? 0) + Math.cos(a) * sp, 1.0 + Math.random() * 1.8, (opts.vz ?? 0) + Math.sin(a) * sp,
+        { color: Math.random() < 0.4 ? 0xffffff : 0x9fe6ff, life: 1.0, grav: 2.2, drag: 1.1, bright: 1.0 },
+      );
+    }
+  }
+
+  ember(x, y, z, count = 2) {
+    this._spreadEmit(count, x, y, z, 0, 1.7, 0, 1.4, { color: 0xff8a3d, life: 1.0, grav: -0.4, drag: 1.0 });
+  }
+
+  smoke(x, y, z, count = 2, opts = {}) {
+    this._spreadEmit(count, x, y, z, opts.vx ?? 0, 1.1 + Math.random() * 0.5, opts.vz ?? 0, opts.spread ?? 1.2, {
+      color: opts.color ?? 0x7d746c, life: opts.life ?? 1.8, grav: -0.35, drag: 1.1, bright: 0.8,
+    });
+  }
+
+  sparkPuff(x, y, z, count = 4, color = 0xffd166) {
+    const n = Math.min(Math.round(count), 12);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU, sp = 2 + Math.random() * 3.5;
+      this.emitParticle(x, y, z, Math.cos(a) * sp, 1.5 + Math.random() * 2.5, Math.sin(a) * sp, {
+        color, life: 0.45, grav: 7, drag: 0.8, bright: 1.3,
+      });
+    }
+  }
+
+  tear(x, y, z) {
+    this.emitParticle(x, y, z, (Math.random() - 0.5) * 0.25, -0.6, (Math.random() - 0.5) * 0.25, {
+      color: 0x8fd6ff, life: 0.65, grav: 5, drag: 0.3, bright: 0.95,
+    });
+  }
+
+  _initFlashes() {
+    this.flashes = [];
+    const geo = new THREE.SphereGeometry(1, 14, 10);
+    for (let i = 0; i < 4; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, toneMapped: false, fog: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false; mesh.frustumCulled = false; mesh.renderOrder = 6;
+      this.scene.add(mesh);
+      this.flashes.push({ mesh, mat, active: false, t: 0, dur: 0.3, max: 5, color: new THREE.Color(0xffffff) });
+    }
+  }
+
+  spawnFlash(x, y, z, color = 0xffffff, radius = 6, dur = 0.32) {
+    const f = this.flashes.find(v => !v.active) || this.flashes[0];
+    f.active = true; f.t = 0; f.dur = dur; f.max = radius;
+    f.color.set(color); f.mat.color.set(color); f.mat.opacity = 0.95;
+    f.mesh.position.set(x, y, z);
+    f.mesh.scale.setScalar(radius * 0.3);
+    f.mesh.visible = true;
+    return f;
+  }
+
+  _initMushrooms() {
+    this.mushrooms = [];
+    const stemGeo = new THREE.CylinderGeometry(0.34, 0.62, 1, 10, 1, true);
+    const capGeo = new THREE.SphereGeometry(1, 12, 8);
+    for (let i = 0; i < 3; i++) {
+      const group = new THREE.Group();
+      const stemMat = new THREE.MeshBasicMaterial({ color: 0xc7b199, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
+      const capMat = new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
+      const capMat2 = new THREE.MeshBasicMaterial({ color: 0xffe07a, transparent: true, opacity: 0, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending });
+      const stem = new THREE.Mesh(stemGeo, stemMat);
+      const cap = new THREE.Mesh(capGeo, capMat);
+      const cap2 = new THREE.Mesh(capGeo, capMat2);
+      group.add(stem, cap, cap2);
+      group.visible = false;
+      this.scene.add(group);
+      this.mushrooms.push({ group, stem, cap, cap2, stemMat, capMat, capMat2, active: false, t: 0, dur: 2.6, height: 10, radius: 5 });
+    }
+  }
+
+  spawnMushroom(x, y, z, color = 0xff8a3d, opts = {}) {
+    const m = this.mushrooms.find(v => !v.active) || this.mushrooms[0];
+    m.active = true; m.t = 0; m.dur = opts.dur ?? 2.6; m.height = opts.height ?? 11; m.radius = opts.radius ?? 5.5;
+    m.group.position.set(x, y, z);
+    m.group.visible = true;
+    m.stemMat.color.set(opts.stemColor ?? 0xb9a48f);
+    m.capMat.color.set(color);
+    m.capMat2.color.set(opts.coreColor ?? 0xffe07a);
+    m.stem.scale.set(0.7, 1, 0.7); m.stem.position.y = 0.5;
+    m.cap.scale.setScalar(0.3); m.cap.position.y = 1;
+    m.cap2.scale.setScalar(0.2); m.cap2.position.y = 1;
+    return m;
+  }
+
+  _initCracks() {
+    this.crackMax = 40;
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false });
+    this.crackMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), mat, this.crackMax);
+    this.crackMesh.frustumCulled = false;
+    this.crackMesh.renderOrder = 2;
+    this.cracks = [];
+    for (let i = 0; i < this.crackMax; i++) {
+      this.cracks.push({ active: false, life: 0, max: 1, x: 0, y: 0, z: 0, yaw: 0, len: 2, wid: 0.16, color: new THREE.Color(0x16161f) });
+      this.crackMesh.setMatrixAt(i, _m.makeScale(0, 0, 0));
+      this.crackMesh.setColorAt(i, _c.set(0x16161f));
+    }
+    this.crackMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.crackMesh);
+    this._crackCursor = 0;
+  }
+
+  spawnCrack(x, y, z, yaw = 0, len = 3.2, wid = 0.18, life = 9) {
+    const c = this.cracks[this._crackCursor];
+    this._crackCursor = (this._crackCursor + 1) % this.crackMax;
+    c.active = true; c.life = 0; c.max = life;
+    c.x = x; c.y = y + 0.035; c.z = z; c.yaw = yaw; c.len = len; c.wid = wid;
+    c.color.setHex(0x14141d);
+    return c;
   }
 
   // Short-lived jagged lightning arcs (for the speedster).
@@ -212,7 +409,15 @@ export class FX {
     for (const r of this.rings) r.active = false;
     for (const s of this.sparks) s.active = false;
     for (const d of this.dust) d.active = false;
+    for (const h of this.hazards) h.active = false;
     for (const b of this.bolts) { b.life = 0; b.line.visible = false; }
+    for (const f of this.flashes) { f.active = false; f.mesh.visible = false; }
+    for (const m of this.mushrooms) { m.active = false; m.group.visible = false; }
+    for (let i = 0; i < this.cracks.length; i++) {
+      this.cracks[i].active = false;
+      this.crackMesh.setMatrixAt(i, _m.makeScale(0, 0, 0));
+    }
+    this.crackMesh.instanceMatrix.needsUpdate = true;
     this.shakeTime = 0;
   }
 
@@ -230,7 +435,6 @@ export class FX {
       const e = 1 - Math.pow(1 - u, 3);
       const rad = r.r0 + (r.r1 - r.r0) * e;
       const fade = Math.pow(1 - u, 1.4);
-      const w = 0.2 + 0.8 * (1 - u);
       _p.set(r.pos.x, r.y, r.pos.z);
       _s.set(rad, 1, rad);
       _m.compose(_p, _q.identity(), _s);
@@ -284,6 +488,80 @@ export class FX {
     }
     if (anyDust || this._dustWereActive) { du.position.needsUpdate = true; du.color.needsUpdate = true; }
     this._dustWereActive = anyDust;
+    // hazard particles
+    const ha = this.hazardPoints.geometry.attributes;
+    let anyHaz = false;
+    for (let i = 0; i < this.hazards.length; i++) {
+      const h = this.hazards[i];
+      if (!h.active) continue;
+      anyHaz = true;
+      h.life += dt;
+      if (h.life >= h.max) { h.active = false; ha.position.array[i * 3 + 1] = -999; continue; }
+      h.vel.y -= h.grav * dt;
+      h.vel.multiplyScalar(Math.exp(-h.drag * dt));
+      h.pos.addScaledVector(h.vel, dt);
+      ha.position.array[i * 3] = h.pos.x; ha.position.array[i * 3 + 1] = h.pos.y; ha.position.array[i * 3 + 2] = h.pos.z;
+      const f = 1 - h.life / h.max;
+      _c.copy(h.color).multiplyScalar(f * h.fade);
+      ha.color.array[i * 3] = _c.r; ha.color.array[i * 3 + 1] = _c.g; ha.color.array[i * 3 + 2] = _c.b;
+    }
+    if (anyHaz || this._hazWereActive) { ha.position.needsUpdate = true; ha.color.needsUpdate = true; }
+    this._hazWereActive = anyHaz;
+    // flashes
+    for (const f of this.flashes) {
+      if (!f.active) continue;
+      f.t += dt;
+      const u = f.t / f.dur;
+      if (u >= 1) { f.active = false; f.mesh.visible = false; continue; }
+      const e = 1 - Math.pow(1 - u, 3);
+      f.mesh.scale.setScalar(f.max * (0.25 + 0.85 * e));
+      f.mat.opacity = 0.95 * Math.pow(1 - u, 1.6);
+    }
+    // mushroom clouds
+    for (const m of this.mushrooms) {
+      if (!m.active) continue;
+      m.t += dt;
+      const u = m.t / m.dur;
+      if (u >= 1) { m.active = false; m.group.visible = false; continue; }
+      const rise = 1 - Math.pow(1 - Math.min(1, u * 2.1), 3);
+      const grow = 1 - Math.pow(1 - Math.min(1, u * 2.6), 3);
+      const hgt = m.height * rise;
+      m.stem.scale.set(0.9 + grow * 0.5, Math.max(0.2, hgt), 0.9 + grow * 0.5);
+      m.stem.position.y = Math.max(0.2, hgt) * 0.5;
+      const capR = m.radius * (0.35 + 0.85 * grow);
+      m.cap.scale.set(capR, capR * 0.62, capR);
+      m.cap.position.y = hgt + capR * 0.35;
+      m.cap2.scale.setScalar(capR * 0.48);
+      m.cap2.position.y = hgt + capR * 0.18;
+      const fade = Math.pow(clamp(1 - (u - 0.45) / 0.55, 0, 1), 1.3);
+      m.stemMat.opacity = 0.62 * fade;
+      m.capMat.opacity = 0.86 * fade;
+      m.capMat2.opacity = 0.5 * fade;
+    }
+    // cracks
+    let cracksDirty = false;
+    for (let i = 0; i < this.cracks.length; i++) {
+      const c = this.cracks[i];
+      if (!c.active) continue;
+      cracksDirty = true;
+      c.life += dt;
+      if (c.life >= c.max) {
+        c.active = false;
+        this.crackMesh.setMatrixAt(i, _m.makeScale(0, 0, 0));
+        continue;
+      }
+      const fade = clamp((c.max - c.life) / 1.6, 0, 1);
+      _p.set(c.x, c.y, c.z);
+      _q.setFromAxisAngle(_s.set(0, 1, 0), c.yaw);
+      _m.compose(_p, _q, _s.set(c.len, 1, c.wid));
+      this.crackMesh.setMatrixAt(i, _m);
+      _c.copy(c.color).multiplyScalar(0.35 + 0.65 * fade);
+      this.crackMesh.setColorAt(i, _c);
+    }
+    if (cracksDirty) {
+      this.crackMesh.instanceMatrix.needsUpdate = true;
+      if (this.crackMesh.instanceColor) this.crackMesh.instanceColor.needsUpdate = true;
+    }
     // bolts
     for (const b of this.bolts) {
       if (b.life <= 0 && !b.line.visible) continue;
