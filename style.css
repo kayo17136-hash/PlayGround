@@ -538,7 +538,7 @@ button:focus-visible, .tab:focus-visible { outline: 2px solid var(--cyan); outli
   #menuPanel { padding: 12px 12px 10px; border-radius: 16px; }
 }
 @media (max-width: 400px) {
-  .chip.fps { display: none; }
+  .chip.fps { display: flex; min-width: 44px; padding: 0 5px; font-size: 9.5px; }
   .chip.clock .phase { display: none; }
   .brand-text strong { letter-spacing: 0.08em; }
 }
