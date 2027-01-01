@@ -23,6 +23,10 @@ const AWNING_TYPES = new Set(['restaurant', 'market', 'bookshop', 'cafe', 'fashi
 
 const GROUND_SLAB_TOP = 0.16;
 
+// Block kinds that belong to building interiors. They are only drawn while the
+// camera is within WORLD.interiorRange units of their building.
+const INTERIOR_KINDS = new Set(['floor', 'stair', 'rail', 'inner']);
+
 // Stairwell geometry shared by every building with more than one floor.
 // Two 1.2 m flights sit side by side in a U around a 1.2 m mid-floor landing.
 const STAIR = {
@@ -65,6 +69,7 @@ export class City {
     buildProps(this);
     this.finalizeInstances(scene);
     this.initDebris();
+    this.initInteriorCulling();
     for (const b of this.buildings) {
       const dOut = this.localToWorld(b, 0, b.size / 2 + 0.75);
       const dW = this.localToWorld(b, 0, b.size / 2);
@@ -117,7 +122,7 @@ export class City {
     g.computeVertexNormals();
     const aniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 4);
     this.mapTex = makeCityMapTexture(aniso);
-    const mat = new THREE.MeshStandardMaterial({ map: this.mapTex, roughness: 0.94, metalness: 0.0 });
+    const mat = new THREE.MeshLambertMaterial({ map: this.mapTex });
     this.terrain = new THREE.Mesh(g, mat);
     this.terrain.frustumCulled = false;
     this.terrain.renderOrder = -1;
@@ -153,7 +158,7 @@ export class City {
     sideGeo.quad([H, y0, -H], [-H, y0, -H], [-H, y1, -H], [H, y1, -H], [0, 0, -1]);
     sideGeo.quad([H, y0, H], [H, y0, -H], [H, y1, -H], [H, y1, H], [1, 0, 0]);
     sideGeo.quad([-H, y0, -H], [-H, y0, H], [-H, y1, H], [-H, y1, -H], [-1, 0, 0]);
-    const sideMat = new THREE.MeshStandardMaterial({ map: sideTex, roughness: 1 });
+    const sideMat = new THREE.MeshLambertMaterial({ map: sideTex });
     const blockSides = new THREE.Mesh(sideGeo.build(), sideMat);
     blockSides.name = 'BlockSides';
     this.scene.add(blockSides);
@@ -805,7 +810,7 @@ export class City {
     this.finalizeSigns(scene);
 
     const blockGeo = new THREE.BoxGeometry(1, 1, 1);
-    const blockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.03 });
+    const blockMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, this.blocks.length);
     this.blockMesh.frustumCulled = false;
     this.blocks.forEach((rec, i) => {
@@ -816,7 +821,7 @@ export class City {
     if (this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
     scene.add(this.blockMesh);
 
-    const winMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.38 });
+    const winMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.windowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), winMat, this.windows.length);
     this.windowMesh.frustumCulled = false;
     this.windows.forEach((rec, i) => {
@@ -839,8 +844,53 @@ export class City {
     scene.add(this.lightMesh);
   }
 
+  // ------------------------------------------------------- interior culling
+  // Interior geometry (slabs, stairs, rails, inner walls, ceiling lights) is
+  // grouped per building and skipped entirely beyond WORLD.interiorRange.
+  initInteriorCulling() {
+    this.interiorRange = WORLD.interiorRange;
+    this.interiorGroups = this.buildings.map(b => ({
+      b,
+      blocks: b.blockIds.filter(id => INTERIOR_KINDS.has(this.blocks[id].kind)),
+      lights: b.lightIds.slice(),
+      hidden: null,
+    }));
+    this.updateInteriorCulling(this.camera ? this.camera.position : null);
+  }
+
+  invalidateInteriorCulling() {
+    if (this.interiorGroups) for (const g of this.interiorGroups) g.hidden = null;
+  }
+
+  updateInteriorCulling(camPos) {
+    if (!this.interiorGroups || !camPos) return;
+    const range = this.interiorRange;
+    const range2 = range * range;
+    let blocksDirty = false, lightsDirty = false;
+    for (const g of this.interiorGroups) {
+      const b = g.b;
+      const dx = camPos.x - b.x, dy = camPos.y - b.H * 0.5, dz = camPos.z - b.z;
+      const far = dx * dx + dy * dy + dz * dz > range2;
+      const hide = !b.active || far;
+      if (g.hidden === hide) continue;
+      g.hidden = hide;
+      for (const id of g.blocks) {
+        const rec = this.blocks[id];
+        this.blockMesh.setMatrixAt(id, (!hide && rec.alive) ? rec.baseMatrix : ZERO);
+      }
+      if (g.blocks.length) blocksDirty = true;
+      for (const lid of g.lights) {
+        const rec = this.lightRecs[lid];
+        this.lightMesh.setMatrixAt(lid, (!hide && !rec.hidden) ? rec.baseMatrix : ZERO);
+      }
+      if (g.lights.length) lightsDirty = true;
+    }
+    if (blocksDirty) this.blockMesh.instanceMatrix.needsUpdate = true;
+    if (lightsDirty) this.lightMesh.instanceMatrix.needsUpdate = true;
+  }
+
   initDebris() {
-    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.debrisMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, WORLD.maxDebris);
     this.debrisMesh.frustumCulled = false;
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1063,6 +1113,8 @@ export class City {
     this.clearDebris();
     this.resetTerrain();
     this.updateSky(1, this._night || 0, true);
+    this.invalidateInteriorCulling();
+    this.updateInteriorCulling(this.camera ? this.camera.position : null);
   }
 
   // Restore windows/lights that might have been hidden while iterating.
@@ -1071,6 +1123,8 @@ export class City {
     this.lightRecs.forEach((l, i) => { l.hidden = false; this.lightMesh.setMatrixAt(i, l.baseMatrix); });
     this.windowMesh.instanceMatrix.needsUpdate = true;
     this.lightMesh.instanceMatrix.needsUpdate = true;
+    this.invalidateInteriorCulling();
+    this.updateInteriorCulling(this.camera ? this.camera.position : null);
   }
 
   // ---------------------------------------------------------------- sky/night

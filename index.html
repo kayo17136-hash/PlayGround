@@ -68,13 +68,12 @@
               <button type="button" data-view="street">Nível da rua</button>
               <button type="button" data-view="top">Mapa total</button>
             </div>
-            <label class="switch-row" for="autoOrbit"><span>Órbita automática</span><input type="checkbox" id="autoOrbit"><i class="switch" aria-hidden="true"></i></label>
             <div class="field">
               <label for="moveSpeed">Velocidade do joystick</label>
               <input id="moveSpeed" class="slider" type="range" min="0.5" max="2" step="0.1" value="1">
               <output id="moveSpeedOut" for="moveSpeed">1.0×</output>
             </div>
-            <p class="panel-note">Arraste com um dedo (ou mouse) para girar. Pinça ou roda do mouse para aproximar e afastar.</p>
+            <p class="panel-note">Voo livre: o joystick move na direção do olhar (sobe, desce e para os lados). Arraste com 1 dedo fora do joystick para girar a câmera. Pinça para frente e para trás. FOV 65° fixo.</p>
           </div>
 
           <div class="panel" data-panel="cidade">
@@ -94,10 +93,9 @@
           <div class="panel" data-panel="ajuda">
             <div class="panel-head"><h2>Controles</h2><span class="pill">Toque &amp; teclado</span></div>
             <ul class="help-list">
-              <li><span>Mover câmera</span><kbd>Joystick</kbd><kbd>W A S D</kbd></li>
-              <li><span>Girar câmera</span><kbd>1 dedo</kbd><kbd>Arrastar</kbd></li>
-              <li><span>Aproximar / afastar</span><kbd>Pinça</kbd><kbd>Roda</kbd></li>
-              <li><span>Deslocar (pinça)</span><kbd>2 dedos</kbd><kbd>Botão direito</kbd></li>
+              <li><span>Voar na direção do olhar</span><kbd>Joystick</kbd><kbd>W A S D</kbd></li>
+              <li><span>Girar a câmera</span><kbd>1 dedo</kbd><kbd>Arrastar</kbd></li>
+              <li><span>Frente / trás</span><kbd>Pinça</kbd><kbd>Roda</kbd></li>
               <li><span>Menu horizontal / vertical</span><kbd>⇆</kbd><kbd>M</kbd></li>
               <li><span>Recolher menu</span><kbd>☰</kbd></li>
               <li><span>Voltar à praça</span><kbd>⌂</kbd><kbd>R</kbd></li>
@@ -114,12 +112,10 @@
       </div>
 
       <div id="camBtns">
-        <button class="round-btn" id="zoomInBtn" type="button" aria-label="Aproximar câmera" title="Aproximar">＋</button>
-        <button class="round-btn" id="zoomOutBtn" type="button" aria-label="Afastar câmera" title="Afastar">－</button>
-        <button class="round-btn" id="homeBtn" type="button" aria-label="Centralizar câmera na praça" title="Centralizar">⌂</button>
+        <button class="round-btn" id="homeBtn" type="button" aria-label="Voltar à vista inicial" title="Vista inicial">⌂</button>
       </div>
 
-      <div id="hint" aria-hidden="true">Arraste para girar · Pinça para aproximar · Joystick para mover</div>
+      <div id="hint" aria-hidden="true">Joystick: voar · Arraste: girar · Pinça: frente/trás</div>
     </div>
 
     <div id="boot" role="status" aria-live="polite">

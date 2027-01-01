@@ -6,72 +6,76 @@ import { City } from './city.js';
 
 const $ = id => document.getElementById(id);
 
-// Camera presets. (x, z) is the focus point on the ground; yaw orbits around it,
-// pitch is the elevation above the horizon and dist is the boom length.
+// Free-flight camera constants. Orientation uses Euler order YXZ with zero
+// roll; the camera has no target/pivot and passes through walls (except the
+// ground). FOV stays fixed at WORLD.fov (65).
+const CAMERA = {
+  sensitivity: 0.003,
+  maxPitch: 89 * Math.PI / 180,
+  speed: 12,
+  floorOffset: 0.45,
+};
+
+// Camera poses (position + yaw/pitch) for the quick-view buttons.
 const VIEWS = {
-  home: { x: 0, z: 0, yaw: 0.3, pitch: 0.4, dist: 47 },
-  aerial: { x: 0, z: 0, yaw: 0.55, pitch: 0.85, dist: 86 },
-  street: { x: 0, z: 3, yaw: 0.06, pitch: 0.12, dist: 23 },
-  top: { x: 0, z: 0, yaw: 0.0, pitch: 1.36, dist: 128 },
+  home: { x: 12.79, y: 19.85, z: 41.36, yaw: 0.3, pitch: -0.4 },
+  aerial: { x: 29.67, y: 66.16, z: 48.39, yaw: 0.55, pitch: -0.85 },
+  street: { x: 1.37, y: 4.3, z: 25.79, yaw: 0.06, pitch: -0.12 },
+  top: { x: 0, y: 126.72, z: 26.78, yaw: 0.0, pitch: -1.36 },
 };
 
 const DISTRICT_COLORS = ['#6fdcff', '#ff9fc6', '#b79bff', '#ffd166', '#7df0b0'];
 
 // ---------------------------------------------------------------------------
-// Free orbit camera driven by joystick / keyboard / drag / pinch.
+// Free-flight camera: no orbit controls, no target, no fixed centre.
 // ---------------------------------------------------------------------------
 class CameraRig {
   constructor(camera, city) {
     this.camera = camera;
     this.city = city;
-    const v = VIEWS.home;
-    this.yaw = v.yaw; this.pitch = v.pitch; this.dist = v.dist;
-    this.tYaw = v.yaw; this.tPitch = v.pitch; this.tDist = v.dist;
-    this.fx = v.x; this.fz = v.z;                     // desired focus
-    this.cur = { x: v.x, y: this.groundAt(v.x, v.z), z: v.z }; // smoothed focus
-    this.minDist = 5.5; this.maxDist = 134;
-    this.minPitch = 0.07; this.maxPitch = 1.42;
-    this.autoOrbit = false;
+    this.pos = new THREE.Vector3();
+    this.yaw = 0;
+    this.pitch = 0;
     this.speed = 1;
-    this.shake = new THREE.Vector3();
-    this._target = new THREE.Vector3();
     this.moving = 0;
+    this.applyView('home');
   }
 
-  groundAt(x, z) {
-    return this.city.heightAt(x, z) + 1.55;
-  }
-
-  applyView(name, instant = false) {
+  applyView(name) {
     const v = VIEWS[name] || VIEWS.home;
-    this.fx = clamp(v.x, -66.5, 66.5);
-    this.fz = clamp(v.z, -66.5, 66.5);
-    this.tYaw = v.yaw; this.tPitch = v.pitch; this.tDist = v.dist;
-    if (instant) {
-      this.yaw = v.yaw; this.pitch = v.pitch; this.dist = v.dist;
-      this.cur.x = this.fx; this.cur.z = this.fz; this.cur.y = this.groundAt(this.fx, this.fz);
-    }
+    this.pos.set(v.x, v.y, v.z);
+    this.yaw = v.yaw;
+    this.pitch = v.pitch;
+    this.clampFloor();
+    this.applyCamera();
   }
 
-  zoomBy(factor) {
-    this.tDist = clamp(this.tDist * factor, this.minDist, this.maxDist);
+  // Only the ground constrains the camera; walls and map bounds are ignored.
+  clampFloor() {
+    const gx = clamp(this.pos.x, -69.5, 69.5);
+    const gz = clamp(this.pos.z, -69.5, 69.5);
+    const floor = this.city.heightAt(gx, gz) + CAMERA.floorOffset;
+    if (this.pos.y < floor) this.pos.y = floor;
   }
 
-  rotateBy(dYaw, dPitch) {
-    this.tYaw += dYaw;
-    this.tPitch = clamp(this.tPitch + dPitch, this.minPitch, this.maxPitch);
+  applyCamera() {
+    this.camera.position.copy(this.pos);
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
-  // Drag the world under the fingers: content follows the pointer.
-  panBy(dxPx, dyPx, viewH) {
-    const k = 2 * this.dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5)) / Math.max(1, viewH);
-    const kv = k / Math.max(0.32, Math.sin(Math.max(this.pitch, 0.2)));
-    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
-    // screen right = (cy, -sy), ground "up screen" = (-sy, -cy)
-    this.fx += -dxPx * k * cy - dyPx * kv * sy;
-    this.fz += dxPx * k * sy - dyPx * kv * cy;
-    this.fx = clamp(this.fx, -66.5, 66.5);
-    this.fz = clamp(this.fz, -66.5, 66.5);
+  // One finger rotates the camera itself (radians per pixel = 0.003).
+  rotateBy(dxPx, dyPx) {
+    this.yaw -= dxPx * CAMERA.sensitivity;
+    this.pitch = clamp(this.pitch - dyPx * CAMERA.sensitivity, -CAMERA.maxPitch, CAMERA.maxPitch);
+  }
+
+  // Pinch / wheel moves along the gaze direction (positive = forward).
+  dollyBy(amount) {
+    const cp = Math.cos(this.pitch);
+    this.pos.x += -Math.sin(this.yaw) * cp * amount;
+    this.pos.y += Math.sin(this.pitch) * amount;
+    this.pos.z += -Math.cos(this.yaw) * cp * amount;
+    this.clampFloor();
   }
 
   update(dt, joy, keys) {
@@ -80,44 +84,27 @@ class CameraRig {
       const kx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
       const ky = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
       mx += kx; my += ky;
-      const ry = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
-      if (ry) this.tYaw += ry * dt * 1.7;
+      const turn = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
+      if (turn) this.yaw += turn * dt * 1.7;
     }
     const len = Math.hypot(mx, my);
     if (len > 1) { mx /= len; my /= len; }
-    if (this.autoOrbit) this.tYaw += dt * 0.16;
 
     const amt = Math.min(1, len);
-    if (amt > 0.01) {
-      const sp = clamp(this.dist * 0.5, 7, 46) * this.speed * amt;
+    if (amt > 0.001) {
+      const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
-      // forward on the ground = (-sin yaw, -cos yaw), right = (cos yaw, -sin yaw)
-      this.fx += (mx * cy - my * sy) * sp * dt;
-      this.fz += (-mx * sy - my * cy) * sp * dt;
-      this.fx = clamp(this.fx, -66.5, 66.5);
-      this.fz = clamp(this.fz, -66.5, 66.5);
+      // forward = look direction (vertical included), right = camera right
+      const fx = -sy * cp, fy = sp, fz = -cy * cp;
+      const rx = cy, rz = -sy;
+      const step = CAMERA.speed * this.speed * amt * dt;
+      this.pos.x += (fx * my + rx * mx) * step;
+      this.pos.y += fy * my * step;
+      this.pos.z += (fz * my + rz * mx) * step;
     }
-    this.moving = damp(this.moving, amt, 8, dt);
-
-    this.yaw = dampAngle(this.yaw, this.tYaw, 13, dt);
-    this.pitch = damp(this.pitch, this.tPitch, 13, dt);
-    this.dist = damp(this.dist, this.tDist, 9, dt);
-
-    this.cur.x = damp(this.cur.x, this.fx, 9, dt);
-    this.cur.z = damp(this.cur.z, this.fz, 9, dt);
-    this.cur.y = damp(this.cur.y, this.groundAt(this.fx, this.fz), 7, dt);
-
-    const cp = Math.cos(this.pitch);
-    let px = this.cur.x + Math.sin(this.yaw) * cp * this.dist;
-    let pz = this.cur.z + Math.cos(this.yaw) * cp * this.dist;
-    let py = this.cur.y + Math.sin(this.pitch) * this.dist;
-    const floor = this.city.heightAt(clamp(px, -69.5, 69.5), clamp(pz, -69.5, 69.5)) + 0.65;
-    if (py < floor) py = floor;
-
-    const sh = this.shake;
-    this.camera.position.set(px + sh.x, py + sh.y, pz + sh.z);
-    this._target.set(this.cur.x + sh.x * 0.35, this.cur.y + sh.y * 0.35, this.cur.z + sh.z * 0.35);
-    this.camera.lookAt(this._target);
+    this.moving = amt;
+    this.clampFloor();
+    this.applyCamera();
   }
 }
 
@@ -172,24 +159,18 @@ function bindJoystick(rig) {
 
 function bindCanvasGestures(canvas, rig) {
   const pointers = new Map();
-  let pinch = null;
-  let dragMode = 'rotate';
+  let pinchPrev = 0;
+  const pinchDist = () => {
+    const [a, b] = [...pointers.values()];
+    return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  };
 
   canvas.addEventListener('pointerdown', e => {
-    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
     try { canvas.setPointerCapture(e.pointerId); } catch { /* optional */ }
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 1) {
-      dragMode = (e.button === 2 || e.button === 1) ? 'pan' : 'rotate';
-      canvas.classList.add('dragging');
-    } else if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      pinch = {
-        d0: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)),
-        dist0: rig.tDist,
-        mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2,
-      };
-    }
+    if (pointers.size === 1) canvas.classList.add('dragging');
+    else if (pointers.size === 2) pinchPrev = pinchDist();
     hideHint();
     e.preventDefault();
   });
@@ -200,15 +181,13 @@ function bindCanvasGestures(canvas, rig) {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
     if (pointers.size === 1) {
-      if (dragMode === 'pan') rig.panBy(dx, dy, window.innerHeight);
-      else rig.rotateBy(-dx * 0.0055, dy * 0.0045);
-    } else if (pointers.size === 2 && pinch) {
-      const [a, b] = [...pointers.values()];
-      const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-      rig.tDist = clamp(pinch.dist0 * pinch.d0 / d, rig.minDist, rig.maxDist);
-      rig.panBy(mx - pinch.mx, my - pinch.my, window.innerHeight);
-      pinch.mx = mx; pinch.my = my;
+      // One finger outside the joystick rotates the camera itself.
+      rig.rotateBy(dx, dy);
+    } else if (pointers.size >= 2) {
+      // Pinch moves forward (spread) / backward (pinch together).
+      const d = pinchDist();
+      rig.dollyBy((d - pinchPrev) * 0.06);
+      pinchPrev = d;
     }
     e.preventDefault();
   });
@@ -216,13 +195,8 @@ function bindCanvasGestures(canvas, rig) {
   const end = e => {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
-    if (pointers.size < 2) pinch = null;
-    if (pointers.size === 0) {
-      canvas.classList.remove('dragging');
-      dragMode = 'rotate';
-    } else {
-      dragMode = 'rotate';
-    }
+    if (pointers.size === 2) pinchPrev = pinchDist();
+    if (pointers.size === 0) canvas.classList.remove('dragging');
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
@@ -230,7 +204,7 @@ function bindCanvasGestures(canvas, rig) {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    rig.zoomBy(Math.exp(clamp(e.deltaY, -240, 240) * 0.0012));
+    rig.dollyBy(clamp(-e.deltaY, -240, 240) * 0.045);
     hideHint();
   }, { passive: false });
 }
@@ -286,7 +260,7 @@ async function boot() {
     fatal(bootEl, bootMsg, error);
     return;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, WORLD.pixelRatio));
+  renderer.setPixelRatio(WORLD.pixelRatio); // fixed at 1.0 for mobile framerate
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = false; // no dynamic shadows (performance budget)
   renderer.setClearColor(0x9fd4ff, 1);
@@ -294,7 +268,8 @@ async function boot() {
   renderer.toneMappingExposure = 1.06;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(WORLD.fov, window.innerWidth / Math.max(1, window.innerHeight), 0.15, 1400);
+  const camera = new THREE.PerspectiveCamera(WORLD.fov, window.innerWidth / Math.max(1, window.innerHeight), 0.15, WORLD.cameraFar);
+  camera.rotation.order = 'YXZ';
 
   const sky = new SkySystem(scene);
   const city = new City(scene, renderer, camera);
@@ -389,27 +364,15 @@ async function boot() {
   });
 
   // ---- camera panel
-  const autoOrbit = $('autoOrbit');
-  autoOrbit.addEventListener('change', () => { rig.autoOrbit = autoOrbit.checked; });
   document.querySelectorAll('[data-view]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      rig.applyView(btn.dataset.view);
-      rig.autoOrbit = false;
-      autoOrbit.checked = false;
-    });
+    btn.addEventListener('click', () => rig.applyView(btn.dataset.view));
   });
   const moveSpeed = $('moveSpeed'), moveSpeedOut = $('moveSpeedOut');
   const refreshSpeedOut = () => { moveSpeedOut.textContent = Number(moveSpeed.value).toFixed(1).replace('.', ',') + '×'; };
   moveSpeed.addEventListener('input', () => { rig.speed = Number(moveSpeed.value); refreshSpeedOut(); });
   refreshSpeedOut();
 
-  $('zoomInBtn').addEventListener('click', () => rig.zoomBy(0.8));
-  $('zoomOutBtn').addEventListener('click', () => rig.zoomBy(1.25));
-  $('homeBtn').addEventListener('click', () => {
-    rig.applyView('home');
-    rig.autoOrbit = false;
-    autoOrbit.checked = false;
-  });
+  $('homeBtn').addEventListener('click', () => rig.applyView('home'));
 
   // ---- city panel
   $('statBlocks').textContent = city.stats.blocks.toLocaleString('pt-BR');
@@ -447,8 +410,6 @@ async function boot() {
       refreshClock(true);
     } else if (e.code === 'KeyR') {
       rig.applyView('home');
-      rig.autoOrbit = false;
-      autoOrbit.checked = false;
     } else if (e.code === 'KeyM') {
       state.orientation = state.orientation === 'vertical' ? 'horizontal' : 'vertical';
       renderMenu();
@@ -460,9 +421,10 @@ async function boot() {
   // ---- resize
   function resize() {
     const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, WORLD.pixelRatio));
+    renderer.setPixelRatio(WORLD.pixelRatio);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
+    camera.fov = WORLD.fov;
     camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
@@ -505,6 +467,7 @@ async function boot() {
     sky.clouds.visible = camera.position.y < 46;
     const skyState = sky.update(state.hour, dt, elapsed, camera);
     city.updateSky(skyState.daylight, skyState.night);
+    city.updateInteriorCulling(camera.position);
 
     renderer.render(scene, camera);
 
@@ -535,7 +498,7 @@ async function boot() {
         const m = Math.round(state.hour * 60);
         if (timeSlider.value !== String(m)) timeSlider.value = String(m);
       }
-      const d = districtAt(rig.cur.x, rig.cur.z);
+      const d = districtAt(rig.pos.x, rig.pos.z);
       if (d !== lastDistrict) { lastDistrict = d; districtLabel.textContent = d; }
       const draws = String(renderer.info.render.calls);
       if (draws !== lastDrawText) { lastDrawText = draws; drawChip.textContent = draws; }
@@ -543,7 +506,7 @@ async function boot() {
   }
 
   // Expose for debugging and automated checks.
-  window.TOKYO = { THREE, renderer, scene, camera, rig, city, sky, state, joy, setSpeed, renderMenu, VIEWS, get elapsed() { return elapsed; } };
+  window.TOKYO = { THREE, renderer, scene, camera, rig, city, sky, state, joy, setSpeed, renderMenu, VIEWS, CAMERA, get elapsed() { return elapsed; } };
   requestAnimationFrame(frame);
 }
 
