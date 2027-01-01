@@ -41,6 +41,8 @@
         <div id="menuTabs" role="tablist" aria-orientation="vertical">
           <button class="tab" type="button" role="tab" data-tab="tempo" aria-selected="false" title="Tempo"><span class="tab-ico" aria-hidden="true">◐</span><span class="tab-txt">Tempo</span></button>
           <button class="tab" type="button" role="tab" data-tab="camera" aria-selected="false" title="Câmera"><span class="tab-ico" aria-hidden="true">◎</span><span class="tab-txt">Câmera</span></button>
+          <button class="tab" type="button" role="tab" data-tab="acoes" aria-selected="false" title="Ações"><span class="tab-ico" aria-hidden="true">✦</span><span class="tab-txt">Ações</span></button>
+          <button class="tab" type="button" role="tab" data-tab="civis" aria-selected="false" title="Civis"><span class="tab-ico" aria-hidden="true">☺</span><span class="tab-txt">Civis</span></button>
           <button class="tab" type="button" role="tab" data-tab="cidade" aria-selected="false" title="Cidade"><span class="tab-ico" aria-hidden="true">▦</span><span class="tab-txt">Cidade</span></button>
           <button class="tab" type="button" role="tab" data-tab="ajuda" aria-selected="false" title="Ajuda"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-txt">Ajuda</span></button>
         </div>
@@ -76,34 +78,81 @@
             <p class="panel-note">Voo livre: o joystick move na direção do olhar (sobe, desce e para os lados). Arraste com 1 dedo fora do joystick para girar a câmera. Pinça para frente e para trás. FOV 65° fixo.</p>
           </div>
 
+          <div class="panel" data-panel="acoes">
+            <div class="panel-head"><h2>Personagens</h2><span class="pill" id="heroPill">Câmera livre</span></div>
+            <div class="hero-grid" id="heroGrid"></div>
+            <div class="section-head"><h2>Habilidades</h2><span class="pill" id="abilityPill">—</span></div>
+            <div class="ability-list" id="abilityList"></div>
+            <div class="section-head"><h2>Ferramentas de caos</h2><span class="pill">Toque no mapa</span></div>
+            <div class="tool-grid" id="toolGrid"></div>
+            <p class="panel-note" id="toolNote">Escolha uma ferramenta e toque no mapa para usar. Moldar terreno funciona arrastando para cima ou para baixo. Tudo pode ser refeito em Reconstruir.</p>
+          </div>
+
+          <div class="panel" data-panel="civis">
+            <div class="panel-head"><h2>Moradores</h2><span class="pill" id="civilCountPill">—</span></div>
+            <div class="civil-filters" id="civilFilters" role="group" aria-label="Filtrar moradores">
+              <button type="button" data-filter="all" class="on">Todos</button>
+              <button type="button" data-filter="street">Na rua</button>
+              <button type="button" data-filter="work">Trabalho</button>
+              <button type="button" data-filter="home">Casa</button>
+            </div>
+            <div class="civil-list" id="civilList"></div>
+            <p class="panel-note">50 moradores com casa, trabalho, turno e rotina. Toque em um civil na cidade ou na lista para ver a ficha e controlá-lo.</p>
+          </div>
+
           <div class="panel" data-panel="cidade">
-            <div class="panel-head"><h2>TokyoSim</h2><span class="pill">Etapa 1 · Base</span></div>
+            <div class="panel-head"><h2>TokyoSim</h2><span class="pill">Cidade viva</span></div>
             <div class="stat-grid">
               <div><b id="statBlocks">—</b><span>Blocos 3D</span></div>
               <div><b id="statWindows">—</b><span>Janelas</span></div>
               <div><b id="statDraws">—</b><span>Draw calls</span></div>
-              <div><b>28</b><span>Construções</span></div>
+              <div><b id="statCivis">—</b><span>Civis na rua</span></div>
+              <div><b id="statBuildings">—</b><span>De pé</span></div>
+              <div><b id="statDestroyed">—</b><span>Destruídos</span></div>
+              <div><b id="statDebris">—</b><span>Escombros</span></div>
               <div><b>18</b><span>Nuvens</span></div>
               <div><b>140×140</b><span>Metros</span></div>
             </div>
+            <div class="btn-grid">
+              <button type="button" id="cityRebuildBtn">↻ Reconstruir cidade</button>
+              <button type="button" id="cityQuakeBtn">≋ Terremoto</button>
+            </div>
             <ul class="legend" id="districtLegend"></ul>
-            <p class="panel-note">Mapa de 25 m de espessura, praça circular, rotatória e 28 prédios ocos com interior e letreiros.</p>
+            <p class="panel-note">Mapa de 25 m de espessura, praça circular, rotatória, 28 prédios ocos com escadas em U e 50 civis com rotina própria.</p>
           </div>
 
           <div class="panel" data-panel="ajuda">
             <div class="panel-head"><h2>Controles</h2><span class="pill">Toque &amp; teclado</span></div>
             <ul class="help-list">
-              <li><span>Voar na direção do olhar</span><kbd>Joystick</kbd><kbd>W A S D</kbd></li>
+              <li><span>Mover / voar / andar</span><kbd>Joystick</kbd><kbd>W A S D</kbd></li>
               <li><span>Girar a câmera</span><kbd>1 dedo</kbd><kbd>Arrastar</kbd></li>
               <li><span>Frente / trás</span><kbd>Pinça</kbd><kbd>Roda</kbd></li>
-              <li><span>Menu horizontal / vertical</span><kbd>⇆</kbd><kbd>M</kbd></li>
-              <li><span>Recolher menu</span><kbd>☰</kbd></li>
+              <li><span>Ver ficha do civil</span><kbd>Tocar</kbd></li>
+              <li><span>Usar ferramenta</span><kbd>Arraste / toque</kbd><kbd>1..9</kbd></li>
+              <li><span>Habilidades do herói</span><kbd>Botões</kbd><kbd>1</kbd><kbd>2</kbd></li>
+              <li><span>Sair do personagem</span><kbd>✕</kbd><kbd>Esc</kbd></li>
               <li><span>Voltar à praça</span><kbd>⌂</kbd><kbd>R</kbd></li>
               <li><span>Pausar o tempo</span><kbd>Espaço</kbd></li>
+              <li><span>Menu horizontal / vertical</span><kbd>⇆</kbd><kbd>M</kbd></li>
             </ul>
           </div>
         </section>
       </nav>
+
+      <div id="statusPill" hidden>
+        <span class="status-ico" id="statusIco" aria-hidden="true">✹</span>
+        <span class="status-txt"><b id="statusName">Ferramenta</b><small id="statusHint">—</small></span>
+        <button type="button" id="toolCancel" aria-label="Cancelar ferramenta" title="Cancelar ferramenta">×</button>
+      </div>
+
+      <div id="toast" role="status" aria-live="polite"></div>
+
+      <div id="npcCard" class="npc-card" hidden></div>
+
+      <div id="actionDock" hidden>
+        <div class="dock-tag"><span id="dockHeroIcon" aria-hidden="true">●</span><b id="dockHeroName">Civil</b></div>
+        <div id="abilityDock"></div>
+      </div>
 
       <div id="joystick" aria-label="Joystick de movimento">
         <div class="joy-ring" aria-hidden="true"></div>
@@ -112,10 +161,11 @@
       </div>
 
       <div id="camBtns">
+        <button class="round-btn exit" id="heroExitBtn" type="button" aria-label="Sair do personagem" title="Sair do personagem (Esc)" hidden>✕</button>
         <button class="round-btn" id="homeBtn" type="button" aria-label="Voltar à vista inicial" title="Vista inicial">⌂</button>
       </div>
 
-      <div id="hint" aria-hidden="true">Joystick: voar · Arraste: girar · Pinça: frente/trás</div>
+      <div id="hint" aria-hidden="true">Joystick: mover · Arraste: girar · Toque: civil · Menu: ações</div>
     </div>
 
     <div id="boot" role="status" aria-live="polite">
@@ -124,7 +174,7 @@
         <h1>TOKYO<span>SIM</span></h1>
         <p id="bootMsg">Construindo a cidade…</p>
         <div class="boot-bar"><i></i></div>
-        <small>Mapa 140 × 140 m · 28 construções · 18 nuvens</small>
+        <small>Mapa 140 × 140 m · 50 civis · 28 construções</small>
       </div>
     </div>
   </div>
