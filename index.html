@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0a1430">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>TokyoSim — Cidade Aberta</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1b3d'/%3E%3Ccircle cx='32' cy='32' r='19' fill='%235fd7ff'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23ff7eb6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene" aria-label="Cidade 3D de TokyoSim"></canvas>
+    <div id="vignette" aria-hidden="true"></div>
+
+    <div id="hud">
+      <header id="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">都</div>
+          <div class="brand-text">
+            <strong>TOKYO<i>SIM</i></strong>
+            <small id="districtLabel">Praça da Aurora</small>
+          </div>
+        </div>
+        <div class="top-chips">
+          <div class="chip clock" id="clockChip" title="Hora do dia">
+            <span id="clockIcon" aria-hidden="true">☀</span>
+            <b id="clockTime">09:30</b>
+            <span id="clockPhase" class="phase">Manhã</span>
+          </div>
+          <div class="chip fps" id="fpsChip" title="Quadros por segundo">-- FPS</div>
+          <button class="icon-btn" id="orientBtn" type="button" aria-label="Alternar orientação do menu" title="Menu horizontal / vertical">⇆</button>
+          <button class="icon-btn" id="menuBtn" type="button" aria-label="Abrir ou recolher menu" title="Abrir / recolher menu">☰</button>
+        </div>
+      </header>
+
+      <nav id="menu" class="vertical collapsed" aria-label="Menu principal">
+        <div id="menuTabs" role="tablist" aria-orientation="vertical">
+          <button class="tab" type="button" role="tab" data-tab="tempo" aria-selected="false" title="Tempo"><span class="tab-ico" aria-hidden="true">◐</span><span class="tab-txt">Tempo</span></button>
+          <button class="tab" type="button" role="tab" data-tab="camera" aria-selected="false" title="Câmera"><span class="tab-ico" aria-hidden="true">◎</span><span class="tab-txt">Câmera</span></button>
+          <button class="tab" type="button" role="tab" data-tab="cidade" aria-selected="false" title="Cidade"><span class="tab-ico" aria-hidden="true">▦</span><span class="tab-txt">Cidade</span></button>
+          <button class="tab" type="button" role="tab" data-tab="ajuda" aria-selected="false" title="Ajuda"><span class="tab-ico" aria-hidden="true">?</span><span class="tab-txt">Ajuda</span></button>
+        </div>
+
+        <section id="menuPanel" role="tabpanel" aria-live="polite">
+          <div class="panel" data-panel="tempo">
+            <div class="panel-head"><h2>Hora do dia</h2><span class="pill" id="phasePill">Manhã</span></div>
+            <div class="clock-big"><span id="bigClock">09:30</span><small id="bigPhase">Céu de verão</small></div>
+            <input id="timeSlider" class="slider" type="range" min="0" max="1440" step="5" value="570" aria-label="Hora do dia">
+            <div class="ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+            <div class="seg" id="speedSeg" role="group" aria-label="Velocidade do tempo">
+              <button type="button" data-speed="0" title="Pausar tempo">Pausar</button>
+              <button type="button" data-speed="1" class="on" title="1×">1×</button>
+              <button type="button" data-speed="3" title="3×">3×</button>
+              <button type="button" data-speed="8" title="8×">8×</button>
+            </div>
+            <p class="panel-note" id="timeNote">1× = 3 minutos de jogo por segundo. O ciclo completo dura 8 minutos.</p>
+          </div>
+
+          <div class="panel" data-panel="camera">
+            <div class="panel-head"><h2>Câmera livre</h2><span class="pill">FOV 65°</span></div>
+            <div class="btn-grid">
+              <button type="button" data-view="home">Praça</button>
+              <button type="button" data-view="aerial">Vista aérea</button>
+              <button type="button" data-view="street">Nível da rua</button>
+              <button type="button" data-view="top">Mapa total</button>
+            </div>
+            <label class="switch-row" for="autoOrbit"><span>Órbita automática</span><input type="checkbox" id="autoOrbit"><i class="switch" aria-hidden="true"></i></label>
+            <div class="field">
+              <label for="moveSpeed">Velocidade do joystick</label>
+              <input id="moveSpeed" class="slider" type="range" min="0.5" max="2" step="0.1" value="1">
+              <output id="moveSpeedOut" for="moveSpeed">1.0×</output>
+            </div>
+            <p class="panel-note">Arraste com um dedo (ou mouse) para girar. Pinça ou roda do mouse para aproximar e afastar.</p>
+          </div>
+
+          <div class="panel" data-panel="cidade">
+            <div class="panel-head"><h2>TokyoSim</h2><span class="pill">Etapa 1 · Base</span></div>
+            <div class="stat-grid">
+              <div><b id="statBlocks">—</b><span>Blocos 3D</span></div>
+              <div><b id="statWindows">—</b><span>Janelas</span></div>
+              <div><b id="statDraws">—</b><span>Draw calls</span></div>
+              <div><b>28</b><span>Construções</span></div>
+              <div><b>18</b><span>Nuvens</span></div>
+              <div><b>140×140</b><span>Metros</span></div>
+            </div>
+            <ul class="legend" id="districtLegend"></ul>
+            <p class="panel-note">Mapa de 25 m de espessura, praça circular, rotatória e 28 prédios ocos com interior e letreiros.</p>
+          </div>
+
+          <div class="panel" data-panel="ajuda">
+            <div class="panel-head"><h2>Controles</h2><span class="pill">Toque &amp; teclado</span></div>
+            <ul class="help-list">
+              <li><span>Mover câmera</span><kbd>Joystick</kbd><kbd>W A S D</kbd></li>
+              <li><span>Girar câmera</span><kbd>1 dedo</kbd><kbd>Arrastar</kbd></li>
+              <li><span>Aproximar / afastar</span><kbd>Pinça</kbd><kbd>Roda</kbd></li>
+              <li><span>Deslocar (pinça)</span><kbd>2 dedos</kbd><kbd>Botão direito</kbd></li>
+              <li><span>Menu horizontal / vertical</span><kbd>⇆</kbd><kbd>M</kbd></li>
+              <li><span>Recolher menu</span><kbd>☰</kbd></li>
+              <li><span>Voltar à praça</span><kbd>⌂</kbd><kbd>R</kbd></li>
+              <li><span>Pausar o tempo</span><kbd>Espaço</kbd></li>
+            </ul>
+          </div>
+        </section>
+      </nav>
+
+      <div id="joystick" aria-label="Joystick de movimento">
+        <div class="joy-ring" aria-hidden="true"></div>
+        <div class="joy-knob" id="joyKnob" aria-hidden="true"></div>
+        <span class="joy-label">MOVER</span>
+      </div>
+
+      <div id="camBtns">
+        <button class="round-btn" id="zoomInBtn" type="button" aria-label="Aproximar câmera" title="Aproximar">＋</button>
+        <button class="round-btn" id="zoomOutBtn" type="button" aria-label="Afastar câmera" title="Afastar">－</button>
+        <button class="round-btn" id="homeBtn" type="button" aria-label="Centralizar câmera na praça" title="Centralizar">⌂</button>
+      </div>
+
+      <div id="hint" aria-hidden="true">Arraste para girar · Pinça para aproximar · Joystick para mover</div>
+    </div>
+
+    <div id="boot" role="status" aria-live="polite">
+      <div class="boot-card">
+        <div class="boot-mark" aria-hidden="true">都</div>
+        <h1>TOKYO<span>SIM</span></h1>
+        <p id="bootMsg">Construindo a cidade…</p>
+        <div class="boot-bar"><i></i></div>
+        <small>Mapa 140 × 140 m · 28 construções · 18 nuvens</small>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

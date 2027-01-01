@@ -1,0 +1,958 @@
+import * as THREE from '../vendor/three.module.js';
+import { WORLD, BUILDINGS } from './config.js';
+import { clamp, smoothstep, TAU, GeoBuilder } from './utils.js';
+import { makeCityMapTexture, makeSignAtlas, makeGlowTexture } from './city_map.js';
+import { NavGraph } from './nav.js';
+import { buildProps } from './props.js';
+
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const _m = new THREE.Matrix4();
+const _v = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _c = new THREE.Color();
+
+const SUBS = {
+  hospital: 'Saúde 24 horas', skyscraper: 'Centro Empresarial', apartment: 'Moradia', apartment2: 'Moradia',
+  bank: 'Banco · Câmbio', police: 'Polícia · 190', fire: 'Emergência · 193', clinic: 'Clínica · Exames',
+  dealership: 'Veículos · Toyota', pharmacy: 'Farmácia · 24h', restaurant: 'Culinária Japonesa', market: 'Mercado · Hortifrúti',
+  bookshop: 'Livraria & Café', cafe: 'Café & Confeitaria', fashion: 'Moda & Acessórios', electronics: 'Tecnologia & Games',
+  house: 'Residência',
+};
+
+const AWNING_TYPES = new Set(['restaurant', 'market', 'bookshop', 'cafe', 'fashion', 'electronics', 'pharmacy', 'dealership', 'bank', 'clinic', 'hospital']);
+
+export class City {
+  constructor(scene, renderer, camera) {
+    this.scene = scene;
+    this.renderer = renderer;
+    this.camera = camera;
+    this.blocks = [];
+    this.windows = [];
+    this.lightRecs = [];
+    this.buildings = [];
+    this.circles = [];
+    this.colorCache = new Map();
+    this.debris = [];
+    this.debrisActive = 0;
+    this.onCollapse = null;
+    this.onExplosion = null;
+    this.stats = { blocks: 0, windows: 0, buildings: 0 };
+
+    this.initTerrain();
+    this.initAtlas();
+    this.initBuildings();
+    buildProps(this);
+    this.finalizeInstances(scene);
+    this.initDebris();
+    for (const b of this.buildings) {
+      const dOut = this.localToWorld(b, 0, b.size / 2 + 0.75);
+      const dW = this.localToWorld(b, 0, b.size / 2);
+      b.doorOut = { x: dOut.x, z: dOut.z };
+      b.doorWorld = { x: dW.x, z: dW.z };
+    }
+    this.nav = new NavGraph().build(this);
+    this.stats = { blocks: this.blocks.length, windows: this.windows.length, buildings: this.buildings.length };
+    this._nightApplied = -1;
+    this.updateSky(1, 0, true);
+  }
+
+  col(hex) {
+    let c = this.colorCache.get(hex);
+    if (!c) { c = new THREE.Color(hex); this.colorCache.set(hex, c); }
+    return c;
+  }
+
+  // ---------------------------------------------------------------- terrain
+  initTerrain() {
+    const SEG = 56;
+    this.terrainSeg = SEG;
+    const N = SEG + 1;
+    this.terrainN = N;
+    this.heights = new Float32Array(N * N);
+    this.baseHeights = new Float32Array(N * N);
+    const pos = new Float32Array(N * N * 3);
+    const uv = new Float32Array(N * N * 2);
+    const idx = [];
+    for (let iz = 0; iz < N; iz++) {
+      for (let ix = 0; ix < N; ix++) {
+        const i = iz * N + ix;
+        const x = -70 + (ix / SEG) * 140;
+        const z = -70 + (iz / SEG) * 140;
+        pos[i * 3] = x; pos[i * 3 + 1] = 0; pos[i * 3 + 2] = z;
+        uv[i * 2] = (x + 70) / 140;
+        uv[i * 2 + 1] = (70 - z) / 140;
+      }
+    }
+    for (let iz = 0; iz < SEG; iz++) {
+      for (let ix = 0; ix < SEG; ix++) {
+        const a = iz * N + ix, b = a + 1, c = a + N, d = c + 1;
+        idx.push(a, d, b, a, c, d);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const aniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 4);
+    this.mapTex = makeCityMapTexture(aniso);
+    const mat = new THREE.MeshStandardMaterial({ map: this.mapTex, roughness: 0.94, metalness: 0.0 });
+    this.terrain = new THREE.Mesh(g, mat);
+    this.terrain.frustumCulled = false;
+    this.terrain.renderOrder = -1;
+    this.scene.add(this.terrain);
+
+    // Thick map block: 25 m slab + 5.2 m rim so craters can go down to -4.6 m.
+    const SLAB_TOP = -5.2, THICK = 25;
+    const sideMat = new THREE.MeshStandardMaterial({ color: 0x2e3448, roughness: 1 });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(140, THICK, 140), sideMat);
+    slab.position.y = SLAB_TOP - THICK / 2;
+    this.scene.add(slab);
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0x697286, roughness: 1 });
+    const rimH = 5.2;
+    const mkRim = (w, d, x, z) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, rimH, d), rimMat);
+      m.position.set(x, SLAB_TOP + rimH / 2, z);
+      this.scene.add(m);
+    };
+    mkRim(140, 1.6, 0, 69.2);
+    mkRim(140, 1.6, 0, -69.2);
+    mkRim(1.6, 140, 69.2, 0);
+    mkRim(1.6, 140, -69.2, 0);
+    this.slab = slab;
+  }
+
+  heightAt(x, z) {
+    const SEG = this.terrainSeg, N = this.terrainN;
+    const fx = clamp((x + 70) / 140, 0, 0.99999) * SEG;
+    const fz = clamp((z + 70) / 140, 0, 0.99999) * SEG;
+    const ix = Math.floor(fx), iz = Math.floor(fz);
+    const tx = fx - ix, tz = fz - iz;
+    const h = this.heights;
+    const h00 = h[iz * N + ix], h10 = h[iz * N + ix + 1];
+    const h01 = h[(iz + 1) * N + ix], h11 = h[(iz + 1) * N + ix + 1];
+    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+  }
+
+  raiseTerrain(wx, wz, delta, radius = 6.2) {
+    const SEG = this.terrainSeg, N = this.terrainN;
+    const h = this.heights, pos = this.terrain.geometry.attributes.position;
+    const arr = pos.array;
+    let changed = false;
+    const ix0 = Math.max(0, Math.floor((wx - radius + 70) / 140 * SEG));
+    const ix1 = Math.min(SEG, Math.ceil((wx + radius + 70) / 140 * SEG));
+    const iz0 = Math.max(0, Math.floor((wz - radius + 70) / 140 * SEG));
+    const iz1 = Math.min(SEG, Math.ceil((wz + radius + 70) / 140 * SEG));
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const i = iz * N + ix;
+        const vx = -70 + (ix / SEG) * 140, vz = -70 + (iz / SEG) * 140;
+        const d = Math.hypot(vx - wx, vz - wz);
+        if (d >= radius) continue;
+        let w = 1 - d / radius;
+        w = w * w * (3 - 2 * w);
+        // keep the central plaza and outer rim protected
+        const plazaGuard = smoothstep(16.6, 21.0, Math.hypot(vx, vz));
+        const edgeGuard = Math.min(1, (69.8 - Math.abs(vx)) / 2.4) * Math.min(1, (69.8 - Math.abs(vz)) / 2.4);
+        const factor = w * plazaGuard * clamp(edgeGuard, 0, 1);
+        if (factor <= 0.0001) continue;
+        const nh = clamp(h[i] + delta * factor, -4.6, 6.4);
+        if (nh !== h[i]) { h[i] = nh; changed = true; }
+      }
+    }
+    if (!changed) return false;
+    for (let i = 0; i < N * N; i++) arr[i * 3 + 1] = h[i];
+    pos.needsUpdate = true;
+    this.terrain.geometry.computeVertexNormals();
+    // Buildings whose base gets undermined or buried collapse.
+    if (this.debrisMesh) {
+      for (const b of this.buildings) {
+        if (!b.active) continue;
+        if (Math.abs(this.heightAt(b.x, b.z)) > 0.7) this.collapseBuilding(b, { reason: 'terrain' });
+      }
+    }
+    return true;
+  }
+
+  resetTerrain() {
+    this.heights.fill(0);
+    const N = this.terrainN;
+    const arr = this.terrain.geometry.attributes.position.array;
+    for (let i = 0; i < N * N; i++) arr[i * 3 + 1] = 0;
+    this.terrain.geometry.attributes.position.needsUpdate = true;
+    this.terrain.geometry.computeVertexNormals();
+  }
+
+  // ---------------------------------------------------------------- helpers
+  localToWorld(b, lx, lz) {
+    const s = Math.sin(b.yaw), c = Math.cos(b.yaw);
+    return { x: b.x + lx * c + lz * s, z: b.z - lx * s + lz * c };
+  }
+
+  initAtlas() {
+    const items = BUILDINGS.map(b => ({ text: b.name, sub: SUBS[b.type] || 'Tokyo', bg: b.signBg, fg: b.signFg, icon: b.icon }));
+    this.plazaSignIndex = items.length;
+    items.push({ text: 'PRAÇA DA AURORA', sub: 'Fundada em 1987 · Tóquio', bg: '#2c4a44', fg: '#f6e7b8', icon: '✦' });
+    this.atlas = makeSignAtlas(items, Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 4));
+    this.signMat = new THREE.MeshBasicMaterial({ map: this.atlas.texture, side: THREE.FrontSide, toneMapped: false });
+    this.plazaSignMat = new THREE.MeshBasicMaterial({ map: this.atlas.texture, side: THREE.DoubleSide, toneMapped: false });
+    this.plazaSign = { mesh: null, index: this.plazaSignIndex };
+  }
+
+  makeSignQuad(builder, cx, cy, z, w, h, atlasIndex) {
+    const [u0, v0, u1, v1] = this.atlas.uvRect(atlasIndex);
+    builder.quad([cx - w / 2, cy - h / 2, z], [cx + w / 2, cy - h / 2, z], [cx + w / 2, cy + h / 2, z], [cx - w / 2, cy + h / 2, z], [0, 0, 1], [1, 1, 1], [u0, v0, u1, v1]);
+    // Thin back plate so the sign stays solid (and readable) from behind.
+    this.makeSignQuadBack(builder, cx, cy, z - 0.03, w, h, atlasIndex);
+  }
+
+  makeSignQuadBack(builder, cx, cy, z, w, h, atlasIndex) {
+    const [u0, v0, u1, v1] = this.atlas.uvRect(atlasIndex);
+    builder.quad([cx + w / 2, cy - h / 2, z], [cx - w / 2, cy - h / 2, z], [cx - w / 2, cy + h / 2, z], [cx + w / 2, cy + h / 2, z], [0, 0, -1], [1, 1, 1], [u0, v0, u1, v1]);
+  }
+
+  // ---------------------------------------------------------------- buildings
+  initBuildings() {
+    this.atlasItems = BUILDINGS;
+    BUILDINGS.forEach((spec, idx) => {
+      const b = {
+        ...spec, index: idx,
+        blockIds: [], windowIds: [], lightIds: [],
+        active: true, collapsed: false, removed: 0,
+        colliders: [], matrix: new THREE.Matrix4(),
+        cos: Math.cos(spec.yaw), sin: Math.sin(spec.yaw),
+      };
+      b.matrix.makeRotationY(b.yaw).setPosition(b.x, 0, b.z);
+      b.H = b.groundH + (b.floors - 1) * b.upperH;
+      const band = b.type === 'house' ? 0.85 : 1.15;
+      b.doorH = b.groundH - band;
+      b.t = 0.38;
+      this.generateBuilding(b);
+      this.buildings.push(b);
+    });
+  }
+
+  addBlock(b, lx, ly, lz, sx, sy, sz, colorIn, kind = 'wall') {
+    const color = typeof colorIn === 'string' ? this.col(colorIn) : colorIn;
+    const local = new THREE.Matrix4().compose(new THREE.Vector3(lx, ly, lz), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz));
+    const baseMatrix = new THREE.Matrix4().multiplyMatrices(b.matrix, local);
+    const world = new THREE.Vector3(lx, ly, lz).applyMatrix4(b.matrix);
+    const rec = {
+      building: b.index, lp: new THREE.Vector3(lx, ly, lz), ls: new THREE.Vector3(sx, sy, sz),
+      color, kind, alive: true, baseMatrix, world,
+    };
+    const id = this.blocks.length;
+    this.blocks.push(rec);
+    b.blockIds.push(id);
+    return id;
+  }
+
+  addFreeBlock(x, y, z, sx, sy, sz, colorIn, rotY = 0) {
+    const color = typeof colorIn === 'string' ? this.col(colorIn) : colorIn;
+    const baseMatrix = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY), new THREE.Vector3(sx, sy, sz));
+    const rec = { building: -1, lp: new THREE.Vector3(x, y, z), ls: new THREE.Vector3(sx, sy, sz), color, kind: 'deco', alive: true, baseMatrix, world: new THREE.Vector3(x, y, z) };
+    const id = this.blocks.length;
+    this.blocks.push(rec);
+    return id;
+  }
+
+  addWallSpan(b, side, u0, u1, y0, y1, color, nu, ny, kind = 'wall') {
+    const t = b.t, s = b.size, uw = u1 - u0, h = y1 - y0;
+    if (uw < 0.08 || h < 0.08) return;
+    nu = Math.max(1, Math.round(nu)); ny = Math.max(1, Math.round(ny));
+    for (let iy = 0; iy < ny; iy++) {
+      for (let iu = 0; iu < nu; iu++) {
+        const a = u0 + (iu / nu) * uw, c = u0 + ((iu + 1) / nu) * uw;
+        const ya = y0 + (iy / ny) * h, yc = y0 + ((iy + 1) / ny) * h;
+        const uc = (a + c) / 2, yc2 = (ya + yc) / 2, W = c - a, H = yc - ya;
+        if (side === 'front') this.addBlock(b, uc, yc2, s / 2 - t / 2, W, H, t, color, kind);
+        else if (side === 'back') this.addBlock(b, uc, yc2, -s / 2 + t / 2, W, H, t, color, kind);
+        else if (side === 'right') this.addBlock(b, s / 2 - t / 2, yc2, uc, t, H, W, color, kind);
+        else this.addBlock(b, -s / 2 + t / 2, yc2, uc, t, H, W, color, kind);
+      }
+    }
+  }
+
+  addWindow(b, side, u, y, w, h, chance = 0.6, coolChance = 0.16) {
+    const s = b.size;
+    let lp, ls;
+    if (side === 'front') { lp = [u, y, s / 2 + 0.05]; ls = [w, h, 0.14]; }
+    else if (side === 'back') { lp = [u, y, -(s / 2 + 0.05)]; ls = [w, h, 0.14]; }
+    else if (side === 'right') { lp = [s / 2 + 0.05, y, u]; ls = [0.14, h, w]; }
+    else { lp = [-(s / 2 + 0.05), y, u]; ls = [0.14, h, w]; }
+    const local = new THREE.Matrix4().compose(new THREE.Vector3(...lp), new THREE.Quaternion(), new THREE.Vector3(...ls));
+    const baseMatrix = new THREE.Matrix4().multiplyMatrices(b.matrix, local);
+    const world = new THREE.Vector3(...lp).applyMatrix4(b.matrix);
+    const r = Math.abs(Math.sin((b.index + 1) * 12.9898 + u * 78.233 + y * 37.719 + side.length * 3.17) * 43758.5453) % 1;
+    const cool = r > 1 - coolChance;
+    const glass = this.col(b.win);
+    const lit = this.col(cool ? '#d6ebff' : '#ffd485');
+    const rec = { building: b.index, lp: new THREE.Vector3(...lp), ls: new THREE.Vector3(...ls), glass, lit, on: r < chance * 0.82 + 0.2, baseMatrix, world, hidden: false };
+    const id = this.windows.length;
+    this.windows.push(rec);
+    b.windowIds.push(id);
+  }
+
+  addLight(b, lp, ls, colorHex) {
+    const local = new THREE.Matrix4().compose(new THREE.Vector3(...lp), new THREE.Quaternion(), new THREE.Vector3(...ls));
+    const baseMatrix = new THREE.Matrix4().multiplyMatrices(b.matrix, local);
+    const rec = { building: b.index, color: this.col(colorHex), baseMatrix, hidden: false };
+    const id = this.lightRecs.length;
+    this.lightRecs.push(rec);
+    b.lightIds.push(id);
+  }
+
+  generateBuilding(b) {
+    const s = b.size, t = b.t, floors = b.floors, gH = b.groundH, uH = b.upperH, H = b.H;
+    const levels = [];
+    for (let k = 0; k < floors; k++) levels.push(k === 0 ? 0 : gH + (k - 1) * uH);
+    levels.push(H);
+    b.levels = levels;
+    const base = b.base, accent = b.accent, trim = b.trim, roof = b.roof;
+    const doorW = b.doorW, doorH = b.doorH;
+
+    // ---- exterior walls
+    for (let k = 0; k < floors; k++) {
+      const y0 = levels[k], y1 = levels[k + 1], fh = y1 - y0;
+      const ny = (k === 0 || floors <= 3) ? (fh > 2.4 ? 2 : 1) : 1;
+      if (k === 0) {
+        this.addWallSpan(b, 'front', -s / 2, -doorW / 2, y0, y1, base, 1, 2);
+        this.addWallSpan(b, 'front', doorW / 2, s / 2, y0, y1, base, 1, 2);
+        this.addWallSpan(b, 'front', -doorW / 2, doorW / 2, doorH, y1, base, 1, 1, 'lintel');
+      } else {
+        this.addWallSpan(b, 'front', -s / 2, s / 2, y0, y1, base, 2, ny);
+      }
+      this.addWallSpan(b, 'back', -s / 2, s / 2, y0, y1, base, 2, ny);
+      this.addWallSpan(b, 'left', -s / 2, s / 2, y0, y1, base, 2, ny);
+      this.addWallSpan(b, 'right', -s / 2, s / 2, y0, y1, base, 2, ny);
+      // corner pilasters
+      const pilCol = b.type === 'skyscraper' ? accent : trim;
+      const px = s / 2 - 0.04;
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        this.addBlock(b, sx * px, (y0 + y1) / 2, sz * px, 0.36, fh - 0.02, 0.36, pilCol, 'trim');
+      }
+    }
+    // subtle vertical colour variation bands on the facade (skyscraper neon edges)
+    if (b.type === 'skyscraper') {
+      for (let k = 2; k < floors; k += 3) {
+        const y = levels[k];
+        this.addBlock(b, 0, y, s / 2 + 0.03, s + 0.16, 0.14, 0.12, accent, 'trim');
+        this.addBlock(b, 0, y, -s / 2 - 0.03, s + 0.16, 0.14, 0.12, accent, 'trim');
+        this.addBlock(b, s / 2 + 0.03, y, 0, 0.12, 0.14, s + 0.16, accent, 'trim');
+        this.addBlock(b, -s / 2 - 0.03, y, 0, 0.12, 0.14, s + 0.16, accent, 'trim');
+      }
+    }
+
+    // ---- plinth + base trims
+    const darkBase = new THREE.Color(base).multiplyScalar(0.72);
+    this.addBlock(b, -(s + doorW) / 4, 0.24, s / 2 + 0.035, (s - doorW) / 2, 0.48, 0.11, darkBase, 'trim');
+    this.addBlock(b, (s + doorW) / 4, 0.24, s / 2 + 0.035, (s - doorW) / 2, 0.48, 0.11, darkBase, 'trim');
+    this.addBlock(b, 0, 0.24, -s / 2 - 0.035, s, 0.48, 0.11, darkBase, 'trim');
+    this.addBlock(b, -s / 2 - 0.035, 0.24, 0, 0.11, 0.48, s, darkBase, 'trim');
+    this.addBlock(b, s / 2 + 0.035, 0.24, 0, 0.11, 0.48, s, darkBase, 'trim');
+
+    // door frame
+    for (const sx of [-1, 1]) this.addBlock(b, sx * (doorW / 2 + 0.09), doorH / 2, s / 2 + 0.045, 0.22, doorH, 0.18, accent, 'trim');
+    this.addBlock(b, 0, doorH - 0.07, s / 2 + 0.06, doorW + 0.44, 0.14, 0.22, accent, 'trim');
+
+    // belt course at ground-floor line
+    this.addBlock(b, 0, gH, s / 2 + 0.055, s + 0.2, 0.15, 0.14, trim, 'trim');
+    this.addBlock(b, 0, gH, -s / 2 - 0.055, s + 0.2, 0.15, 0.14, trim, 'trim');
+    this.addBlock(b, s / 2 + 0.055, gH, 0, 0.14, 0.15, s + 0.2, trim, 'trim');
+    this.addBlock(b, -s / 2 - 0.055, gH, 0, 0.14, 0.15, s + 0.2, trim, 'trim');
+
+    // awning
+    if (AWNING_TYPES.has(b.type)) {
+      this.addBlock(b, 0, doorH + 0.04, s / 2 + 0.58, doorW + 1.1, 0.13, 1.2, accent, 'trim');
+      this.addBlock(b, -(doorW / 2 + 0.5), doorH - 0.2, s / 2 + 1.1, 0.1, 0.5, 0.1, trim, 'detail');
+      this.addBlock(b, (doorW / 2 + 0.5), doorH - 0.2, s / 2 + 1.1, 0.1, 0.5, 0.1, trim, 'detail');
+    }
+
+    // ---- interior
+    const innerMin = -(s / 2 - t), innerMax = s / 2 - t, innerW = innerMax - innerMin;
+    this.addBlock(b, 0, 0.08, 0, innerW, 0.16, innerW, b.floor, 'floor');
+    for (let k = 1; k < floors; k++) {
+      const by = levels[k] - 0.1;
+      const holeW = Math.min(2.3, innerW * 0.32), holeD = Math.min(3.0, innerW * 0.42);
+      const hx0 = innerMax - holeW, hz0 = innerMin, hz1 = hz0 + holeD;
+      // left of stair hole
+      const wA = hx0 - innerMin;
+      this.addBlock(b, (innerMin + hx0) / 2, by, (innerMin + innerMax) / 2, wA, 0.2, innerW, b.floor, 'floor');
+      // strip in front of hole
+      const dA = innerMax - hz1;
+      if (dA > 0.15) this.addBlock(b, (hx0 + innerMax) / 2, by, (hz1 + innerMax) / 2, holeW, 0.2, dA, b.floor, 'floor');
+    }
+    // stairs
+    for (let k = 0; k < floors - 1; k++) {
+      const baseY = k === 0 ? 0.14 : levels[k];
+      const topY = levels[k + 1];
+      const holeW = Math.min(2.3, innerW * 0.32), holeD = Math.min(3.0, innerW * 0.42);
+      const hx0 = innerMax - holeW, hz0 = innerMin;
+      const steps = 7, rise = (topY - baseY) / steps, run = holeD / steps;
+      for (let i = 1; i <= steps; i++) {
+        const h = rise * i;
+        this.addBlock(b, hx0 + holeW / 2, baseY + h / 2, hz0 + (i - 0.5) * run, holeW - 0.22, h, run + 0.01, b.inner, 'stair');
+      }
+    }
+    // accent walls + ceiling lights
+    for (let k = 0; k < floors; k++) {
+      const y0 = levels[k], y1 = levels[k + 1];
+      this.addBlock(b, 0, (y0 + y1) / 2 + 0.1, innerMin + 0.05, innerW - 1.1, (y1 - y0) - 0.95, 0.08, b.inner, 'inner');
+      this.addLight(b, [0, y1 - 0.14, 0.55], [1.7, 0.08, 0.55], '#ffe2ab');
+      if (floors > 3 && k % 2 === 0) this.addLight(b, [0, y1 - 0.14, -innerW * 0.25], [1.2, 0.08, 0.45], '#ffe2ab');
+    }
+
+    // ---- windows
+    this.addWindows(b, levels, innerMin, innerMax);
+
+    // ---- roof
+    const roofTop = H + 0.42;
+    this.addBlock(b, 0, H + 0.21, 0, s + 0.5, 0.42, s + 0.5, roof, 'roof');
+    const parapetCol = b.type === 'skyscraper' ? accent : trim;
+    this.addBlock(b, 0, roofTop + 0.2, s / 2 - 0.02, s + 0.44, 0.4, 0.24, parapetCol, 'detail');
+    this.addBlock(b, 0, roofTop + 0.2, -s / 2 + 0.02, s + 0.44, 0.4, 0.24, parapetCol, 'detail');
+    this.addBlock(b, s / 2 - 0.02, roofTop + 0.2, 0, 0.24, 0.4, s + 0.44, parapetCol, 'detail');
+    this.addBlock(b, -s / 2 + 0.02, roofTop + 0.2, 0, 0.24, 0.4, s + 0.44, parapetCol, 'detail');
+    b.roofTop = roofTop;
+
+    if (b.type === 'skyscraper') {
+      this.addBlock(b, 0, roofTop + 0.55, 0, s * 0.52, 0.7, s * 0.52, b.base, 'detail');
+      this.addBlock(b, 0, roofTop + 0.95, 0, s * 0.34, 0.25, s * 0.34, accent, 'detail');
+      this.addBlock(b, 0, roofTop + 3.0, 0, 0.28, 4.4, 0.28, trim, 'detail');
+      this.addBlock(b, 0, roofTop + 5.4, 0, 0.62, 0.62, 0.62, accent, 'detail');
+    } else if (b.type === 'apartment' || b.type === 'apartment2') {
+      this.addBlock(b, s * 0.16, roofTop + 1.1, -s * 0.12, 1.9, 2.0, 1.9, '#d7dde7', 'detail');
+      this.addBlock(b, s * 0.16, roofTop + 0.25, -s * 0.12, 2.2, 0.5, 2.2, '#7d8797', 'detail');
+      this.addBlock(b, -s * 0.2, roofTop + 0.55, s * 0.12, 1.5, 0.9, 1.1, '#aeb6c4', 'detail');
+    } else {
+      this.addBlock(b, s * 0.2, roofTop + 0.45, -s * 0.18, 1.5, 0.85, 1.0, '#aeb6c2', 'detail');
+      if (b.floors >= 3) this.addBlock(b, -s * 0.22, roofTop + 0.4, s * 0.13, 1.0, 0.75, 1.0, '#98a2b2', 'detail');
+      if (b.type === 'house') this.addBlock(b, -s * 0.16, roofTop + 0.48, -s * 0.14, 1.05, 0.9, 1.2, b.accent, 'detail');
+    }
+
+    // ---- signs (one mesh per building: ground sign + optional rooftop billboard)
+    const signGeo = new GeoBuilder(false);
+    const groundW = b.type === 'house' ? 2.85 : (b.type === 'skyscraper' ? 5.2 : 4.65);
+    const groundH = Math.min(groundW / 4, gH - doorH - 0.03);
+    const groundCY = doorH + (gH - doorH) / 2 + 0.01;
+    this.makeSignQuad(signGeo, 0, groundCY, s / 2 + 0.15, groundW, groundH, b.index);
+    b.signY = groundCY;
+    if (b.billboard) {
+      const bw = Math.min(s * 0.9, b.type === 'skyscraper' ? 9.8 : 8.6), bh = bw / 4;
+      const yBottom = H + 1.5, yTop = yBottom + bh, cy = (yBottom + yTop) / 2;
+      this.makeSignQuad(signGeo, 0, cy, s / 2 + 0.08, bw, bh, b.index);
+      b.billboardBox = { bw, bh, yBottom, yTop };
+      for (const px of [-bw * 0.32, bw * 0.32]) {
+        this.addBlock(b, px, (roofTop + yTop) / 2, s / 2 - 0.3, 0.2, yTop - roofTop, 0.2, '#252c3c', 'detail');
+      }
+      this.addBlock(b, 0, yBottom - 0.08, s / 2 - 0.03, bw + 0.2, 0.16, 0.16, '#252c3c', 'detail');
+      // Back-facing twin so the rooftop billboard reads from both sides of the block.
+      this.makeSignQuadBack(signGeo, 0, cy, -(s / 2 + 0.08), bw, bh, b.index);
+      for (const px of [-bw * 0.32, bw * 0.32]) {
+        this.addBlock(b, px, (roofTop + yTop) / 2, -(s / 2 - 0.3), 0.2, yTop - roofTop, 0.2, '#252c3c', 'detail');
+      }
+      this.addBlock(b, 0, yBottom - 0.08, -(s / 2 - 0.03), bw + 0.2, 0.16, 0.16, '#252c3c', 'detail');
+    }
+    if (b.type === 'hospital') {
+      // glowing rooftop cross made of blocks
+      this.addBlock(b, -s * 0.27, roofTop + 1.0, s * 0.12, 0.42, 1.8, 0.25, '#f24b4b', 'detail');
+      this.addBlock(b, -s * 0.27, roofTop + 1.0, s * 0.12, 1.5, 0.42, 0.25, '#f24b4b', 'detail');
+    }
+    const signMesh = new THREE.Mesh(signGeo.build(), this.signMat);
+    signMesh.position.set(b.x, 0, b.z);
+    signMesh.rotation.y = b.yaw;
+    signMesh.renderOrder = 1;
+    this.scene.add(signMesh);
+    b.signMesh = signMesh;
+
+    // ---- wall colliders (door stays open)
+    b.colliders = [
+      { x: -(s + doorW) / 4, z: s / 2 - t / 2, hx: (s - doorW) / 4, hz: t / 2 },
+      { x: (s + doorW) / 4, z: s / 2 - t / 2, hx: (s - doorW) / 4, hz: t / 2 },
+      { x: 0, z: -s / 2 + t / 2, hx: s / 2, hz: t / 2 },
+      { x: -s / 2 + t / 2, z: 0, hx: t / 2, hz: s / 2 },
+      { x: s / 2 - t / 2, z: 0, hx: t / 2, hz: s / 2 },
+    ];
+    b.totalBlocks = b.blockIds.length;
+    b.workSlots = this.makeWorkSlots(b);
+  }
+
+  addWindows(b, levels, innerMin, innerMax) {
+    const s = b.size, floors = b.floors, style = b.winStyle;
+    const chance = (b.type === 'house' || b.type === 'apartment' || b.type === 'apartment2') ? 0.62 : 0.68;
+    const cool = (b.type === 'hospital' || b.type === 'clinic' || b.type === 'bank' || b.type === 'skyscraper') ? 0.55 : 0.1;
+    if (style === 'ribbon') {
+      for (let k = 0; k < floors; k++) {
+        const y0 = levels[k], y1 = levels[k + 1];
+        const h = k === 0 ? 2.0 : 1.6;
+        const cy = y0 + (k === 0 ? 1.72 : (y1 - y0) * 0.55);
+        const sw = s * 0.34, uc = s * 0.25;
+        for (const side of ['front', 'back', 'left', 'right']) {
+          if (k === 0 && side === 'front') continue;
+          for (const sg of [-1, 1]) this.addWindow(b, side, sg * uc, cy, sw, h, chance + 0.08, cool);
+        }
+        if (k === 0) {
+          const wW = s / 2 - b.doorW / 2 - 0.95;
+          if (wW > 0.6) for (const sg of [-1, 1]) this.addWindow(b, 'front', sg * (b.doorW / 2 + 0.45 + wW / 2), 1.8, wW, 2.2, 0.85, 0.65);
+        }
+      }
+      return;
+    }
+    if (style === 'storefront') {
+      for (let k = 0; k < floors; k++) {
+        const y0 = levels[k], y1 = levels[k + 1], fh = y1 - y0;
+        const upper = k > 0;
+        const nFB = upper ? 3 : 2, nSide = 2;
+        const usableW = s - 2.1, usableS = s - 2.2;
+        for (const side of ['front', 'back']) {
+          if (k === 0 && side === 'front') continue;
+          for (let i = 0; i < nFB; i++) {
+            const u = -usableW / 2 + (i + 0.5) * usableW / nFB;
+            if (k === 0) this.addWindow(b, side, u, 1.78, 1.3, Math.min(1.85, fh - 1.8), chance, cool);
+            else this.addWindow(b, side, u, y0 + fh * 0.55, 1.3, 1.45, chance, cool);
+          }
+        }
+        for (const side of ['left', 'right']) {
+          for (let i = 0; i < nSide; i++) {
+            const u = -usableS / 2 + (i + 0.5) * usableS / nSide;
+            if (k === 0) this.addWindow(b, side, u, 1.78, 1.35, Math.min(1.85, fh - 1.8), chance, cool);
+            else this.addWindow(b, side, u, y0 + fh * 0.55, 1.3, 1.45, chance, cool);
+          }
+        }
+        if (k === 0) {
+          const avail = s / 2 - b.doorW / 2 - 0.6;
+          if (avail > 0.75) {
+            const h = Math.min(fh - 1.9, 2.0);
+            for (const sg of [-1, 1]) this.addWindow(b, 'front', sg * (b.doorW / 2 + 0.35 + avail / 2), 0.62 + h / 2, avail, h, 0.92, 0.35);
+          }
+        }
+      }
+      return;
+    }
+    if (style === 'house') {
+      for (let k = 0; k < floors; k++) {
+        const y0 = levels[k], y1 = levels[k + 1], fh = y1 - y0;
+        const cy = y0 + (k === 0 ? 1.52 : fh * 0.53);
+        // front
+        for (const sg of [-1, 1]) {
+          const u = sg * s * 0.28;
+          if (k === 0 && Math.abs(u) < b.doorW / 2 + 0.72) continue;
+          this.addWindow(b, 'front', u, cy, 1.02, 1.15, chance, cool);
+        }
+        // back
+        for (const sg of [-1, 1]) this.addWindow(b, 'back', sg * s * 0.24, cy, 1.05, 1.15, chance, cool);
+        // sides
+        for (const side of ['left', 'right']) {
+          this.addWindow(b, side, s * 0.13, cy, 1.05, 1.15, chance, cool);
+          if (k > 0) this.addWindow(b, side, -s * 0.16, cy, 0.95, 1.1, chance, cool);
+        }
+      }
+      return;
+    }
+    // grid (hospital, apartments, bank, police, clinic, etc.)
+    const big = s >= 12.2;
+    for (let k = 0; k < floors; k++) {
+      const y0 = levels[k], y1 = levels[k + 1], fh = y1 - y0;
+      const wW = b.type === 'hospital' ? 1.32 : 1.12, wH = k === 0 ? 1.4 : 1.55;
+      const cy = y0 + (k === 0 ? 1.82 : fh * 0.55);
+      const nFB = big ? 4 : 3, nSide = big ? 3 : 2;
+      const usableW = s - 2.15, usableS = s - 2.2;
+      for (const side of ['front', 'back']) {
+        for (let i = 0; i < nFB; i++) {
+          const u = -usableW / 2 + (i + 0.5) * usableW / nFB;
+          if (k === 0 && side === 'front' && Math.abs(u) < b.doorW / 2 + wW / 2 + 0.35) continue;
+          this.addWindow(b, side, u, cy, wW, wH, chance, cool);
+        }
+      }
+      for (const side of ['left', 'right']) {
+        for (let i = 0; i < nSide; i++) {
+          const u = -usableS / 2 + (i + 0.5) * usableS / nSide;
+          this.addWindow(b, side, u, cy, wW, wH, chance, cool);
+        }
+      }
+    }
+  }
+
+  // Interior standing positions for workers and for the player walking through doors.
+  makeWorkSlots(b) {
+    const s = b.size, t = b.t, innerMin = -(s / 2 - t) + 0.8, innerMax = s / 2 - t - 0.8;
+    const slots = [];
+    // rows in front area, avoiding the staircase in the back-right corner
+    const colsFB = Math.max(2, Math.floor((innerMax - innerMin) / 1.55));
+    const rows = Math.max(2, Math.min(3, Math.floor((s - 4.4) / 1.6)));
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < colsFB; c++) {
+        if (r === 0 && c >= colsFB - 2) continue; // stair corner
+        const x = innerMin + (c + 0.5) * (innerMax - innerMin) / colsFB;
+        const z = innerMax - 1.1 - r * 1.55;
+        if (z < innerMin + 0.9) continue;
+        slots.push({ lx: x, lz: z, yaw: Math.atan2(-x, -z) });
+      }
+    }
+    if (!slots.length) slots.push({ lx: 0, lz: 0.5, yaw: 0 });
+    return slots;
+  }
+
+  // ---------------------------------------------------------------- instances
+  finalizeInstances(scene) {
+    const blockGeo = new THREE.BoxGeometry(1, 1, 1);
+    const blockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.03 });
+    this.blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, this.blocks.length);
+    this.blockMesh.frustumCulled = false;
+    this.blocks.forEach((rec, i) => {
+      this.blockMesh.setMatrixAt(i, rec.baseMatrix);
+      this.blockMesh.setColorAt(i, rec.color);
+    });
+    this.blockMesh.instanceMatrix.needsUpdate = true;
+    if (this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
+    scene.add(this.blockMesh);
+
+    const winMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.38 });
+    this.windowMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), winMat, this.windows.length);
+    this.windowMesh.frustumCulled = false;
+    this.windows.forEach((rec, i) => {
+      this.windowMesh.setMatrixAt(i, rec.baseMatrix);
+      this.windowMesh.setColorAt(i, rec.glass);
+    });
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    if (this.windowMesh.instanceColor) this.windowMesh.instanceColor.needsUpdate = true;
+    scene.add(this.windowMesh);
+
+    const lightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    this.lightMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), lightMat, this.lightRecs.length);
+    this.lightMesh.frustumCulled = false;
+    this.lightRecs.forEach((rec, i) => {
+      this.lightMesh.setMatrixAt(i, rec.baseMatrix);
+      this.lightMesh.setColorAt(i, rec.color);
+    });
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+    if (this.lightMesh.instanceColor) this.lightMesh.instanceColor.needsUpdate = true;
+    scene.add(this.lightMesh);
+  }
+
+  initDebris() {
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
+    this.debrisMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, WORLD.maxDebris);
+    this.debrisMesh.frustumCulled = false;
+    this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < WORLD.maxDebris; i++) {
+      this.debrisMesh.setMatrixAt(i, ZERO);
+      this.debrisMesh.setColorAt(i, _c.set(0xffffff));
+      this.debris.push({
+        active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), quat: new THREE.Quaternion(),
+        axis: new THREE.Vector3(1, 0, 0), ang: 0, scale: new THREE.Vector3(1, 1, 1), color: new THREE.Color(),
+        life: 0, maxLife: 8, grounded: false,
+      });
+    }
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.debrisMesh);
+  }
+
+  spawnDebris(x, y, z, color, size = 0.8, vx = 0, vy = 5, vz = 0, life = 9) {
+    if (this.debrisActive >= WORLD.maxDebris) return false;
+    const slot = this.debris.find(d => !d.active);
+    if (!slot) return false;
+    const r = () => Math.random();
+    slot.active = true; slot.life = life + r() * 2; slot.maxLife = slot.life;
+    slot.pos.set(x, Math.max(y, this.heightAt(x, z) + 0.45), z);
+    slot.vel.set(vx + (r() - 0.5) * 3.5, vy + r() * 4.5, vz + (r() - 0.5) * 3.5);
+    slot.quat.set(r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5).normalize();
+    slot.axis.set(r() - 0.5, r() - 0.5, r() - 0.5).normalize();
+    slot.ang = 2 + r() * 8;
+    const s = clamp(size, 0.35, 1.5);
+    slot.scale.set(s * (0.7 + r() * 0.5), s * (0.55 + r() * 0.65), s * (0.7 + r() * 0.5));
+    slot.color.copy(color);
+    slot.grounded = false;
+    const idx = this.debris.indexOf(slot);
+    this.debrisMesh.setColorAt(idx, slot.color);
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    this.debrisActive++;
+    return true;
+  }
+
+  updateDebris(dt) {
+    if (!this.debrisMesh) return;
+    const dm = this.debrisMesh;
+    let dirty = false;
+    for (let i = 0; i < this.debris.length; i++) {
+      const d = this.debris[i];
+      if (!d.active) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.active = false; this.debrisActive--; dm.setMatrixAt(i, ZERO); dirty = true; continue;
+      }
+      const ground = this.heightAt(d.pos.x, d.pos.z) + d.scale.y * 0.5;
+      if (!d.grounded) {
+        d.vel.y -= 26 * dt;
+        d.pos.x += d.vel.x * dt; d.pos.y += d.vel.y * dt; d.pos.z += d.vel.z * dt;
+        if (d.pos.y <= ground) {
+          d.pos.y = ground;
+          if (d.vel.y < 0) d.vel.y = -d.vel.y * 0.36;
+          d.vel.x *= 0.68; d.vel.z *= 0.68; d.ang *= 0.6;
+          if (Math.abs(d.vel.y) < 0.9 && Math.hypot(d.vel.x, d.vel.z) < 0.6) d.grounded = true;
+        }
+        if (Math.abs(d.pos.x) > 69) { d.pos.x = Math.sign(d.pos.x) * 69; d.vel.x *= -0.5; }
+        if (Math.abs(d.pos.z) > 69) { d.pos.z = Math.sign(d.pos.z) * 69; d.vel.z *= -0.5; }
+        _q.setFromAxisAngle(d.axis, d.ang * dt);
+        d.quat.premultiply(_q).normalize();
+      }
+      const fade = d.life < 1.5 ? clamp(d.life / 1.5, 0, 1) : 1;
+      _v.copy(d.scale).multiplyScalar(fade);
+      _m.compose(d.pos, d.quat, _v);
+      dm.setMatrixAt(i, _m);
+      dirty = true;
+    }
+    if (dirty) dm.instanceMatrix.needsUpdate = true;
+  }
+
+  clearDebris() {
+    for (let i = 0; i < this.debris.length; i++) {
+      if (this.debris[i].active) { this.debris[i].active = false; this.debrisMesh.setMatrixAt(i, ZERO); }
+    }
+    this.debrisActive = 0;
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ---------------------------------------------------------------- damage
+  hideBlock(rec, id) {
+    this.blockMesh.setMatrixAt(id, ZERO);
+    rec.alive = false;
+  }
+
+  collapseBuilding(b, opts = {}) {
+    if (!b.active) return false;
+    b.active = false; b.collapsed = true;
+    for (const id of b.blockIds) {
+      const rec = this.blocks[id];
+      if (rec.alive) { rec.alive = false; this.blockMesh.setMatrixAt(id, ZERO); b.removed++; }
+    }
+    for (const wid of b.windowIds) {
+      const w = this.windows[wid];
+      if (!w.hidden) { w.hidden = true; this.windowMesh.setMatrixAt(wid, ZERO); }
+    }
+    for (const lid of b.lightIds) {
+      const l = this.lightRecs[lid];
+      l.hidden = true; this.lightMesh.setMatrixAt(lid, ZERO);
+    }
+    b.signMesh.visible = false;
+    this.blockMesh.instanceMatrix.needsUpdate = true;
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+
+    // spawn a handful of chunky blocks from the collapse
+    const src = opts.source || null;
+    const ids = b.blockIds;
+    const budget = Math.max(0, WORLD.maxDebris - this.debrisActive);
+    const count = Math.min(budget, src ? 10 : 7, 12);
+    const pool = [];
+    if (src) {
+      for (const id of ids) {
+        const rec = this.blocks[id];
+        if (rec.kind === 'wall' || rec.kind === 'floor' || rec.kind === 'roof') {
+          if (Math.hypot(rec.world.x - src.x, rec.world.z - src.z) < 5) pool.push(rec);
+        }
+      }
+    }
+    if (pool.length < count) {
+      pool.length = 0;
+      for (let i = 0; i < ids.length; i += Math.max(1, Math.floor(ids.length / 24))) pool.push(this.blocks[ids[i]]);
+    }
+    for (let i = 0; i < count && i < pool.length; i++) {
+      const rec = pool[Math.floor((i + 0.5) / count * pool.length)];
+      const sc = clamp(Math.max(rec.ls.x, rec.ls.y, rec.ls.z) * 0.36, 0.45, 1.35);
+      let vx = (Math.random() - 0.5) * 7, vy = 3 + Math.random() * 5, vz = (Math.random() - 0.5) * 7;
+      if (src) {
+        const dx = rec.world.x - src.x, dz = rec.world.z - src.z, dl = Math.hypot(dx, dz) || 1;
+        vx += dx / dl * 5; vz += dz / dl * 5; vy += 2;
+      }
+      this.spawnDebris(rec.world.x, rec.world.y, rec.world.z, rec.color, sc, vx, vy, vz, 9 + Math.random() * 3);
+    }
+    if (this.onCollapse) this.onCollapse(b, opts);
+    return true;
+  }
+
+  // Remove block panels inside a sphere. power 0..1 controls probability.
+  damageArea(cx, cy, cz, radius, power = 1, opts = {}) {
+    const collapseAt = opts.collapseAt ?? 0.27;
+    const freeDebris = opts.debris !== false;
+    const dropped = [];
+    const blast = _v.set(cx, cy, cz);
+    const touched = [];
+    for (const b of this.buildings) {
+      if (!b.active) continue;
+      const reach = radius + b.size * 0.75 + 2;
+      if (Math.hypot(b.x - cx, b.z - cz) > reach) continue;
+      let removedHere = 0;
+      let newly = [];
+      for (const id of b.blockIds) {
+        const rec = this.blocks[id];
+        if (!rec.alive) continue;
+        const d = rec.world.distanceTo(blast);
+        if (d > radius) continue;
+        if (power < 1 && Math.random() > power) continue;
+        this.hideBlock(rec, id);
+        b.removed++; removedHere++;
+        newly.push(rec);
+        if (freeDebris && dropped.length < 14 && this.debrisActive + dropped.length < WORLD.maxDebris) {
+          if (rec.kind !== 'detail' && (rec.kind !== 'trim' || Math.random() < 0.45)) dropped.push(rec);
+        }
+      }
+      if (removedHere > 0) {
+        // remove window panes around destroyed panels
+        for (const wid of b.windowIds) {
+          const w = this.windows[wid];
+          if (w.hidden) continue;
+          for (const rec of newly) {
+            if (w.world.distanceTo(rec.world) < 2.9) {
+              w.hidden = true; this.windowMesh.setMatrixAt(wid, ZERO); break;
+            }
+          }
+        }
+        touched.push(b);
+        if (b.removed / b.blockIds.length >= collapseAt) {
+          this.collapseBuilding(b, { source: { x: cx, y: cy, z: cz } });
+        }
+      }
+    }
+    if (dropped.length) {
+      for (const rec of dropped) {
+        const sc = clamp(Math.max(rec.ls.x, rec.ls.y, rec.ls.z) * 0.38, 0.4, 1.2);
+        const dx = rec.world.x - cx, dz = rec.world.z - cz, dl = Math.hypot(dx, dz) || 1;
+        this.spawnDebris(rec.world.x, rec.world.y, rec.world.z, rec.color, sc, dx / dl * 6, 5 + Math.random() * 6, dz / dl * 6, 8 + Math.random() * 3);
+      }
+    }
+    if (touched.length) {
+      this.blockMesh.instanceMatrix.needsUpdate = true;
+      this.windowMesh.instanceMatrix.needsUpdate = true;
+      this.lightMesh.instanceMatrix.needsUpdate = true;
+    }
+    return touched.length;
+  }
+
+  rebuild() {
+    for (let i = 0; i < this.blocks.length; i++) {
+      const rec = this.blocks[i];
+      if (!rec.alive) { rec.alive = true; this.blockMesh.setMatrixAt(i, rec.baseMatrix); }
+    }
+    for (const b of this.buildings) {
+      b.active = true; b.collapsed = false; b.removed = 0;
+      b.signMesh.visible = true;
+      for (const wid of b.windowIds) {
+        const w = this.windows[wid];
+        if (w.hidden || this.windowMesh.getMatrixAt === undefined) {
+          w.hidden = false; this.windowMesh.setMatrixAt(wid, w.baseMatrix);
+        }
+      }
+      for (const lid of b.lightIds) {
+        const l = this.lightRecs[lid];
+        if (l.hidden) { l.hidden = false; this.lightMesh.setMatrixAt(lid, l.baseMatrix); }
+      }
+    }
+    this.blockMesh.instanceMatrix.needsUpdate = true;
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+    this.clearDebris();
+    this.resetTerrain();
+    this.updateSky(1, this._night || 0, true);
+  }
+
+  // Restore windows/lights that might have been hidden while iterating.
+  restoreAllWindows() {
+    this.windows.forEach((w, i) => { w.hidden = false; this.windowMesh.setMatrixAt(i, w.baseMatrix); });
+    this.lightRecs.forEach((l, i) => { l.hidden = false; this.lightMesh.setMatrixAt(i, l.baseMatrix); });
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ---------------------------------------------------------------- sky/night
+  updateSky(daylight, night, force = false) {
+    this._night = night;
+    if (!force && Math.abs(night - this._nightApplied) < 0.025) return;
+    this._nightApplied = night;
+    const litF = smoothstep(0.22, 0.72, night);
+    for (let i = 0; i < this.windows.length; i++) {
+      const w = this.windows[i];
+      const t = litF * (w.on ? 1 : 0.02);
+      _c.copy(w.glass).lerp(w.lit, t);
+      // slightly cool/darken unlit glass at night
+      if (litF > 0 && !w.on) _c.multiplyScalar(1 - litF * 0.35);
+      this.windowMesh.setColorAt(i, _c);
+    }
+    if (this.windowMesh.instanceColor) this.windowMesh.instanceColor.needsUpdate = true;
+    for (let i = 0; i < this.lightRecs.length; i++) {
+      const l = this.lightRecs[i];
+      _c.copy(l.color).multiplyScalar(0.55 + 0.55 * litF);
+      this.lightMesh.setColorAt(i, _c);
+    }
+    if (this.lightMesh.instanceColor) this.lightMesh.instanceColor.needsUpdate = true;
+    if (this.lampHeadMat) this.lampHeadMat.color.set(0x8c94a4).lerp(new THREE.Color(0xfff0c2), litF);
+    if (this.decalMat) this.decalMat.opacity = Math.pow(litF, 1.25) * 0.62;
+  }
+
+  // ---------------------------------------------------------------- collision
+  resolveCircle(pos, radius) {
+    let x = pos.x, z = pos.z;
+    for (let iter = 0; iter < 2; iter++) {
+      for (const b of this.buildings) {
+        if (!b.active) continue;
+        const half = b.size * 0.72 + 1.2 + radius;
+        if (Math.abs(x - b.x) > half || Math.abs(z - b.z) > half) continue;
+        const dx = x - b.x, dz = z - b.z;
+        let lx = dx * b.cos - dz * b.sin;
+        let lz = dx * b.sin + dz * b.cos;
+        let hit = false;
+        for (const c of b.colliders) {
+          let nx, nz;
+          if (lx < c.x - c.hx) nx = c.x - c.hx; else if (lx > c.x + c.hx) nx = c.x + c.hx; else nx = lx;
+          if (lz < c.z - c.hz) nz = c.z - c.hz; else if (lz > c.z + c.hz) nz = c.z + c.hz; else nz = lz;
+          let ddx = lx - nx, ddz = lz - nz;
+          const d2 = ddx * ddx + ddz * ddz;
+          if (d2 > 1e-9) {
+            if (d2 < radius * radius) {
+              const d = Math.sqrt(d2), push = (radius - d) / d;
+              lx += ddx * push; lz += ddz * push; hit = true;
+            }
+          } else {
+            // centre is inside the box: push out of the nearest face
+            const pxl = c.hx - Math.abs(lx - c.x), pzl = c.hz - Math.abs(lz - c.z);
+            if (pxl < pzl) lx = c.x + Math.sign(lx - c.x || 1) * (c.hx + radius);
+            else lz = c.z + Math.sign(lz - c.z || 1) * (c.hz + radius);
+            hit = true;
+          }
+        }
+        if (hit) { x = b.x + lx * b.cos + lz * b.sin; z = b.z - lx * b.sin + lz * b.cos; }
+      }
+      for (const c of this.circles) {
+        const dx = x - c.x, dz = z - c.z, min = c.r + radius, d2 = dx * dx + dz * dz;
+        if (d2 < min * min) {
+          const d = Math.sqrt(d2) || 0.0001;
+          x = c.x + dx / d * min; z = c.z + dz / d * min;
+        }
+      }
+      x = clamp(x, -WORLD.edge, WORLD.edge);
+      z = clamp(z, -WORLD.edge, WORLD.edge);
+    }
+    pos.x = x; pos.z = z;
+  }
+
+  insideWall(x, z, margin = 0.25) {
+    for (const b of this.buildings) {
+      if (!b.active) continue;
+      if (Math.abs(x - b.x) > b.size || Math.abs(z - b.z) > b.size) continue;
+      const dx = x - b.x, dz = z - b.z;
+      const lx = dx * b.cos - dz * b.sin, lz = dx * b.sin + dz * b.cos;
+      if (Math.abs(lx) < b.size / 2 + margin && Math.abs(lz) < b.size / 2 + margin) return b;
+    }
+    return null;
+  }
+
+  buildingAt(x, z, pad = 0) {
+    for (const b of this.buildings) {
+      if (Math.abs(x - b.x) > b.size || Math.abs(z - b.z) > b.size) continue;
+      const dx = x - b.x, dz = z - b.z;
+      const lx = dx * b.cos - dz * b.sin, lz = dx * b.sin + dz * b.cos;
+      if (Math.abs(lx) < b.size / 2 + pad && Math.abs(lz) < b.size / 2 + pad) return b;
+    }
+    return null;
+  }
+}
