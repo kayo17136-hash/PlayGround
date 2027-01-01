@@ -374,6 +374,22 @@ export class Crowd {
     return count;
   }
 
+  // City-wide mood beat (sirens, tremors, giant disasters): applies to every
+  // resident who is not currently under direct player control.
+  cityMoodEvent(opts = {}) {
+    const delta = opts.delta ?? -5;
+    const reason = opts.reason ?? 'Acontecimento na cidade';
+    const tag = opts.tag ?? 'fear';
+    const tagDur = opts.tagDur ?? 14;
+    let count = 0;
+    for (const npc of this.npcs) {
+      if (npc.controlled) continue;
+      this.addMoodEvent(npc, delta, reason, tag, tagDur);
+      count++;
+    }
+    return count;
+  }
+
   // Main mood update every 2 seconds: ongoing causes, gradual recovery, tag
   // decay and state/cue changes.
   processMoodTick() {
@@ -910,7 +926,7 @@ export class Crowd {
   }
 
   _nearestThreat(npc) {
-    if (!this.hazards.length) return null;
+    if (!this.hazards.length || npc.mode === 'home') return null;
     let best = null, bestScore = Infinity;
     const afraid = npc.moodState === 'afraid';
     for (const h of this.hazards) {
@@ -931,6 +947,8 @@ export class Crowd {
       const a = npc.seed * TAU + (npc.index || 0) * 1.7;
       dx = Math.cos(a); dz = Math.sin(a); d = 1;
     }
+    // A worker caught inside a shop leaves the work station to flee outside.
+    if (npc.mode === 'work') { npc.mode = ''; npc.want = null; npc.leisurePoi = -1; }
     const nx = dx / d, nz = dz / d;
     const speed = npc.speed * (npc.moodState === 'afraid' ? 1.95 : 1.5);
     npc.pos.x = clamp(npc.pos.x + nx * speed * dt, -67.2, 67.2);
@@ -1181,7 +1199,7 @@ export class Crowd {
       const working = npc.mode === 'work' || npc.mode === 'construction';
       const ground = working ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
       const m = npc.moving ? npc.moveAmt : 0;
-      const bob = Math.abs(Math.sin(npc.animPhase)) * 0.035 * m + Math.sin(time * 1.8 + npc.seed * 12) * 0.012 * (1 - m);
+      let bob = Math.abs(Math.sin(npc.animPhase)) * 0.035 * m + Math.sin(time * 1.8 + npc.seed * 12) * 0.012 * (1 - m);
       _e.set(0, npc.yaw, 0);
       _q.setFromEuler(_e);
       _p.set(npc.pos.x, ground + bob, npc.pos.z);

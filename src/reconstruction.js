@@ -136,7 +136,8 @@ export class Reconstruction {
       if (b.underConstruction || this.siteFor(b)) continue;
       const total = b.blockIds.length || 1;
       const lost = b.removed / total;
-      if (lost > 0.8 || (b.collapsed && !b.active)) {
+      // Strictly more than 80% of the base blocks lost.
+      if (lost > 0.8) {
         this.queue.push(this._makeSite(b));
       }
     }
@@ -223,6 +224,7 @@ export class Reconstruction {
       add('rubble', Math.cos(a) * r, 0.45 + (i % 3) * 0.3, Math.sin(a) * r * 0.75,
         1.2 + (i % 3) * 0.45, 0.8 + (i % 2) * 0.5, 1.0 + ((i + 1) % 3) * 0.4,
         i % 3 === 0 ? '#9c8e80' : i % 3 === 1 ? b.base : '#b4a696');
+    }
 
     // Blueprint desk near the architect.
     const az = s / 2 + 3.3;
@@ -380,8 +382,8 @@ export class Reconstruction {
       this.scene.remove(site.group);
       site.propMesh.dispose();
       site.propMesh.material.dispose();
-      site.label.material.map.dispose();
-      site.label.material.dispose();
+      site.label.sprite.material.map.dispose();
+      site.label.sprite.material.dispose();
     }
     this.crowd.releaseWorkers(site);
     this.crowd.onBuildingRestored(b);
@@ -485,8 +487,8 @@ export class Reconstruction {
         this.scene.remove(site.group);
         site.propMesh.dispose();
         site.propMesh.material.dispose();
-        site.label.material.map.dispose();
-        site.label.material.dispose();
+        site.label.sprite.material.map.dispose();
+        site.label.sprite.material.dispose();
       }
       const b = site.building;
       b.underConstruction = false;

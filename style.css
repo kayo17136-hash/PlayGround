@@ -730,6 +730,37 @@ button:focus-visible, .tab:focus-visible { outline: 2px solid var(--cyan); outli
   letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
 }
 .npc-rows dd { margin: 0; flex: 1 1 auto; min-width: 0; color: #eef6ff; font-weight: 600; }
+.npc-badge.mood { border-color: transparent; }
+.npc-mood {
+  margin: 0 0 8px; padding: 7px 8px 6px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.npc-mood-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 5px; font-size: 8px; font-weight: 800; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--muted);
+}
+.npc-mood-head b { font-size: 11px; letter-spacing: 0; color: #eef6ff; }
+.npc-mood-track {
+  height: 6px; border-radius: 999px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.09); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.npc-mood-track i {
+  display: block; height: 100%; border-radius: inherit;
+  transition: width 0.35s ease, background-color 0.35s ease;
+}
+.npc-mood-causes {
+  list-style: none; margin: 6px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.npc-mood-causes li {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 9.5px; line-height: 1.3; color: #cfe0f4;
+}
+.npc-mood-causes li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.npc-mood-causes b { flex: 0 0 auto; font-size: 9px; font-weight: 800; }
+.npc-mood-causes b.down { color: #ff9d92; }
+.npc-mood-causes b.up { color: #8fe3b0; }
 .npc-routine {
   margin: 0 0 9px; padding: 7px 8px; border-radius: 10px;
   background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.05);
@@ -823,7 +854,7 @@ button:focus-visible, .tab:focus-visible { outline: 2px solid var(--cyan); outli
   #menu.vertical .tab .tab-txt { font-size: 7.5px; }
   #menuPanel { max-height: calc(100vh - 100px); }
   #menu.horizontal #menuPanel { max-height: calc(100vh - 150px); }
-  .npc-card { top: calc(52px + var(--sat)); bottom: auto; max-height: calc(100vh - 132px); }
+  .npc-card { top: calc(52px + var(--sat)); bottom: auto; max-height: calc(100vh - 176px); }
   #actionDock { bottom: calc(14px + var(--sab)); }
   #heroExitBtn { display: none !important; }
   .npc-card, #actionDock { z-index: 28; }
