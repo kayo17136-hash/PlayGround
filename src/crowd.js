@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { WORLD, BUILDINGS, HERO_DEFS, makeResidents, SHIFT_LABEL } from './config.js';
-import { clamp, TAU, damp, dampAngle, pick } from './utils.js';
+import { clamp, TAU, damp, dampAngle, pick, makeCanvas } from './utils.js';
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _root = new THREE.Matrix4(), _loc = new THREE.Matrix4(), _loc2 = new THREE.Matrix4(), _out = new THREE.Matrix4();
@@ -13,6 +13,161 @@ const ROUTINES = {
   evening: 'Lazer 09h–12h30 · Trabalha 13h–17h30 e 18h–21h30 · Em casa após 21h30',
   night: 'Trabalha 22h–06h · Dorme 06h–15h · Lazer 15h–21h · Volta ao trabalho 21h',
 };
+
+// ------------------------------------------------------------------ mood
+const MOOD_TICK = 2.0;
+const MOOD_STATES = {
+  happy: { label: 'Feliz', icon: '😊', color: '#ffd166', size: 0.78 },
+  calm: { label: 'Calmo', icon: '🙂', color: '#8fe3b0', size: 0.56 },
+  sad: { label: 'Triste', icon: '😢', color: '#7fb8ff', size: 0.86 },
+  angry: { label: 'Irritado', icon: '😠', color: '#ff7a6b', size: 0.94 },
+  afraid: { label: 'Com medo', icon: '😨', color: '#c39bff', size: 1.0 },
+};
+const MOOD_KEYS = Object.keys(MOOD_STATES);
+
+function moodStateOf(npc) {
+  const m = npc.mood;
+  if (npc.moodTag && npc.moodTagT > 0 && m < 76) {
+    if (npc.moodTag === 'fear') return 'afraid';
+    if (npc.moodTag === 'anger') return 'angry';
+    if (npc.moodTag === 'grief') return 'sad';
+  }
+  if (m >= 78) return 'happy';
+  if (m >= 56) return 'calm';
+  if (m >= 40) return 'sad';
+  if (m >= 24) return 'angry';
+  return 'afraid';
+}
+
+function moodSpeed(npc) {
+  switch (npc.moodState) {
+    case 'happy': return 1.07;
+    case 'sad': return 0.82;
+    case 'angry': return 1.15;
+    case 'afraid': return 1.26;
+    default: return 1;
+  }
+}
+
+function moodWait(npc) {
+  switch (npc.moodState) {
+    case 'happy': return 0.9;
+    case 'sad': return 1.45;
+    case 'angry': return 0.62;
+    case 'afraid': return 0.5;
+    default: return 1;
+  }
+}
+
+function makeMoodTexture(state) {
+  const def = MOOD_STATES[state];
+  const canvas = makeCanvas(64, 64);
+  const g = canvas.getContext('2d');
+  g.clearRect(0, 0, 64, 64);
+  // soft halo
+  const grad = g.createRadialGradient(32, 32, 4, 32, 32, 31);
+  grad.addColorStop(0, 'rgba(8,18,40,0.55)');
+  grad.addColorStop(1, 'rgba(8,18,40,0)');
+  g.fillStyle = grad;
+  g.beginPath(); g.arc(32, 32, 31, 0, TAU); g.fill();
+  // face
+  g.fillStyle = def.color;
+  g.strokeStyle = '#ffffff';
+  g.lineWidth = 3;
+  g.beginPath(); g.arc(32, 32, 21, 0, TAU); g.fill(); g.stroke();
+  g.fillStyle = '#16213a';
+  g.strokeStyle = '#16213a';
+  g.lineWidth = 3;
+  g.lineCap = 'round';
+  if (state === 'happy') {
+    g.beginPath(); g.arc(24, 27, 3.2, Math.PI, TAU); g.stroke();
+    g.beginPath(); g.arc(40, 27, 3.2, Math.PI, TAU); g.stroke();
+    g.beginPath(); g.arc(32, 33, 10, 0.12 * Math.PI, 0.88 * Math.PI); g.stroke();
+  } else if (state === 'calm') {
+    g.beginPath(); g.arc(24, 28, 2, 0, TAU); g.fill();
+    g.beginPath(); g.arc(40, 28, 2, 0, TAU); g.fill();
+    g.beginPath(); g.arc(32, 36, 7, 0.15 * Math.PI, 0.85 * Math.PI); g.stroke();
+  } else if (state === 'sad') {
+    g.beginPath(); g.arc(24, 28, 2.4, 0, TAU); g.fill();
+    g.beginPath(); g.arc(40, 28, 2.4, 0, TAU); g.fill();
+    g.beginPath(); g.arc(26, 27, 4.5, 0.1 * Math.PI, 0.9 * Math.PI); g.stroke();
+    g.beginPath(); g.arc(32, 44, 9, 1.15 * Math.PI, 1.85 * Math.PI); g.stroke();
+    g.fillStyle = '#d8f1ff';
+    g.beginPath(); g.ellipse(43, 35, 2.4, 4, 0, 0, TAU); g.fill();
+  } else if (state === 'angry') {
+    g.beginPath(); g.moveTo(18, 22); g.lineTo(28, 27); g.stroke();
+    g.beginPath(); g.moveTo(46, 22); g.lineTo(36, 27); g.stroke();
+    g.beginPath(); g.arc(24, 30, 2.4, 0, TAU); g.fill();
+    g.beginPath(); g.arc(40, 30, 2.4, 0, TAU); g.fill();
+    g.beginPath(); g.arc(32, 46, 9, 1.15 * Math.PI, 1.85 * Math.PI); g.stroke();
+  } else {
+    g.beginPath(); g.arc(24, 27, 3.4, 0, TAU); g.fill();
+    g.beginPath(); g.arc(40, 27, 3.4, 0, TAU); g.fill();
+    g.fillStyle = '#16213a';
+    g.beginPath(); g.ellipse(32, 42, 6.5, 8, 0, 0, TAU); g.fill();
+    g.fillStyle = '#d8f1ff';
+    g.beginPath(); g.ellipse(47, 17, 2.6, 4.4, 0.5, 0, TAU); g.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
+// ------------------------------------------------------------------ work tools
+const TOOL_STYLES = {
+  stethoscope: { key: 'stethoscope', anim: 'exam', effect: 'none', body: [0.035, 0.3, 0.035], head: [0.13, 0.13, 0.05], color: '#e9fbff', headColor: '#8fd0e6' },
+  blueprint: { key: 'blueprint', anim: 'plan', effect: 'none', body: [0.4, 0.025, 0.3], head: [0.24, 0.008, 0.17], color: '#eef6ff', headColor: '#58d8ff' },
+  clipboard: { key: 'clipboard', anim: 'write', effect: 'none', body: [0.23, 0.022, 0.31], head: [0.13, 0.012, 0.19], color: '#efe7d6', headColor: '#5b7fb5' },
+  tablet: { key: 'tablet', anim: 'type', effect: 'none', body: [0.26, 0.032, 0.19], head: [0.2, 0.012, 0.13], color: '#3a4252', headColor: '#6fd6ff' },
+  radio: { key: 'radio', anim: 'patrol', effect: 'none', body: [0.075, 0.18, 0.055], head: [0.022, 0.1, 0.022], color: '#2a3242', headColor: '#7ee0ff' },
+  hose: { key: 'hose', anim: 'spray', effect: 'water', body: [0.09, 0.09, 0.38], head: [0.13, 0.13, 0.13], color: '#d64d43', headColor: '#f2c36b' },
+  pan: { key: 'pan', anim: 'stir', effect: 'steam', body: [0.3, 0.06, 0.3], head: [0.045, 0.26, 0.045], color: '#4a4f5e', headColor: '#2b2f3a' },
+  tray: { key: 'tray', anim: 'serve', effect: 'none', body: [0.34, 0.025, 0.25], head: [0.13, 0.11, 0.13], color: '#d9b357', headColor: '#f4f8fb' },
+  cup: { key: 'cup', anim: 'stir', effect: 'steam', body: [0.095, 0.15, 0.095], head: [0.11, 0.022, 0.11], color: '#f4f8fb', headColor: '#8a4b2a' },
+  box: { key: 'box', anim: 'stock', effect: 'none', body: [0.3, 0.25, 0.25], head: [0.21, 0.08, 0.17], color: '#c69a68', headColor: '#e5b97f' },
+  book: { key: 'book', anim: 'sort', effect: 'none', body: [0.2, 0.27, 0.055], head: [0.17, 0.035, 0.045], color: '#7a4d33', headColor: '#f0d9b5' },
+  wrench: { key: 'wrench', anim: 'repair', effect: 'spark', body: [0.045, 0.31, 0.045], head: [0.17, 0.09, 0.06], color: '#9aa6b8', headColor: '#cfd8e3' },
+  screwdriver: { key: 'screwdriver', anim: 'repair', effect: 'spark', body: [0.04, 0.25, 0.04], head: [0.055, 0.12, 0.055], color: '#e58a3c', headColor: '#c7d0dd' },
+  hammer: { key: 'hammer', anim: 'hammer', effect: 'dust', body: [0.05, 0.35, 0.05], head: [0.23, 0.1, 0.1], color: '#b98858', headColor: '#9aa6b8' },
+};
+
+function workStyleFor(npc) {
+  if (npc.jobRole === 'architect') return TOOL_STYLES.blueprint;
+  if (npc.jobRole === 'builder') return TOOL_STYLES.hammer;
+  const job = npc.job || '';
+  const type = npc._work?.type || '';
+  if (type === 'hospital') return TOOL_STYLES.stethoscope;
+  if (type === 'clinic') return TOOL_STYLES.clipboard;
+  if (type === 'bank') return TOOL_STYLES.tablet;
+  if (type === 'police') return TOOL_STYLES.radio;
+  if (type === 'fire') return TOOL_STYLES.hose;
+  if (type === 'restaurant') return /Cozinheir/.test(job) ? TOOL_STYLES.pan : TOOL_STYLES.tray;
+  if (type === 'cafe') return TOOL_STYLES.cup;
+  if (type === 'bookshop') return TOOL_STYLES.book;
+  if (type === 'dealership') return /Mecânic/.test(job) ? TOOL_STYLES.wrench : TOOL_STYLES.tablet;
+  if (type === 'electronics') return TOOL_STYLES.screwdriver;
+  if (type === 'market' || type === 'fashion' || type === 'pharmacy') return TOOL_STYLES.box;
+  return TOOL_STYLES.tablet;
+}
+
+function animSpeed(anim, construction = false) {
+  switch (anim) {
+    case 'type': return 5.2;
+    case 'exam': return 2.2;
+    case 'plan': return 1.5;
+    case 'write': return 4.0;
+    case 'patrol': return 1.3;
+    case 'spray': return 6.2;
+    case 'stir': return 3.0;
+    case 'serve': return 2.2;
+    case 'stock': return 2.8;
+    case 'sort': return 3.1;
+    case 'repair': return 4.6;
+    case 'hammer': return construction ? 4.8 : 4.2;
+    default: return 2.0;
+  }
+}
 
 function scheduleFor(shift) {
   const hm = (h, m = 0) => h * 60 + m;
@@ -41,8 +196,11 @@ export class Crowd {
     this.schedule = null;
     this.marker = null;
     this.markerNpc = -1;
+    this.moodAccum = 0;
+    this.hazards = [];
     this._initMeshes();
     this._createNpcs();
+    this._initMoodCues();
     this._initMarker();
     this.schedule = null;
   }
@@ -67,7 +225,10 @@ export class Crowd {
     this.armRMesh = mk(new THREE.CylinderGeometry(0.078, 0.062, 0.62, 6), torsoMat, n);
     this.shadowMesh = mk(new THREE.CircleGeometry(0.5, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x0a1020, transparent: true, opacity: 0.23, depthWrite: false }), n);
     this.shadowMesh.renderOrder = 1;
-    this.partMeshes = [this.torsoMesh, this.headMesh, this.hairMesh, this.legLMesh, this.legRMesh, this.armLMesh, this.armRMesh, this.shadowMesh];
+    // Hand tools shared by every worker: body + head, one instanced draw each.
+    this.toolMesh = mk(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
+    this.toolHeadMesh = mk(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
+    this.partMeshes = [this.torsoMesh, this.headMesh, this.hairMesh, this.legLMesh, this.legRMesh, this.armLMesh, this.armRMesh, this.shadowMesh, this.toolMesh, this.toolHeadMesh];
     for (const m of this.partMeshes) {
       for (let i = 0; i < n; i++) m.setMatrixAt(i, ZERO);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -89,8 +250,13 @@ export class Crowd {
         animPhase: r.seed * TAU, waitTimer: 0, workSlot: workSlotCount[r.workId] - 1,
         hiddenDrawn: false, _recoverCount: 0, leisurePoi: -1,
         colors: { torso: new THREE.Color(r.shirt), legs: new THREE.Color(r.pants), hair: new THREE.Color(r.hair), skin: new THREE.Color(r.skin) },
+        mood: 62 + Math.round(r.seed * 24), moodState: 'calm', moodTag: null, moodTagT: 0,
+        moodReasons: [{ label: 'Rotina tranquila', delta: 0 }], moodEvents: [], moodDirty: true, fxT: Math.random() * 1.5,
+        constructionSite: null, constructionSlot: -1, _toolKey: '', _toolOn: false,
       };
       npc._home = homeB; npc._work = workB;
+      npc.workStyle = workStyleFor(npc);
+      npc.moodState = moodStateOf(npc);
       this.npcs.push(npc);
     });
     // per-instance part colours
@@ -99,8 +265,35 @@ export class Crowd {
       setCol(this.torsoMesh, i, npc.colors.torso); setCol(this.armLMesh, i, npc.colors.torso); setCol(this.armRMesh, i, npc.colors.torso);
       setCol(this.legLMesh, i, npc.colors.legs); setCol(this.legRMesh, i, npc.colors.legs);
       setCol(this.headMesh, i, npc.colors.skin); setCol(this.hairMesh, i, npc.colors.hair); setCol(this.shadowMesh, i, _c.set(0xffffff));
+      setCol(this.toolMesh, i, _c.set(npc.workStyle.color));
+      setCol(this.toolHeadMesh, i, _c.set(npc.workStyle.headColor));
     });
     for (const m of this.partMeshes) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }
+
+  // Five pooled point clouds (one per emotion) draw every visible mood cue in
+  // at most five draw calls.
+  _initMoodCues() {
+    this.moodCues = {};
+    const n = this.npcs.length;
+    for (const key of MOOD_KEYS) {
+      const def = MOOD_STATES[key];
+      const pos = new Float32Array(n * 3);
+      const col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { pos[i * 3 + 1] = -999; col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 1; }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
+      const mat = new THREE.PointsMaterial({
+        size: def.size, map: makeMoodTexture(key), transparent: true, alphaTest: 0.08,
+        depthWrite: false, sizeAttenuation: true, vertexColors: true, toneMapped: false,
+      });
+      const points = new THREE.Points(geo, mat);
+      points.frustumCulled = false;
+      points.renderOrder = 5;
+      this.scene.add(points);
+      this.moodCues[key] = { points, geo, pos, col, active: false };
+    }
   }
 
   _initMarker() {
@@ -117,9 +310,165 @@ export class Crowd {
     this.marker.visible = true;
   }
 
+  setHazards(list) {
+    this.hazards = list || [];
+  }
+
+  // ------------------------------------------------------------- mood API
+  getMoodInfo(npc) {
+    if (!npc) return null;
+    const state = npc.moodState || moodStateOf(npc);
+    const def = MOOD_STATES[state] || MOOD_STATES.calm;
+    return {
+      value: Math.round(npc.mood),
+      state, label: def.label, icon: def.icon, color: def.color,
+      tag: npc.moodTag,
+      reasons: (npc.moodReasons && npc.moodReasons.length) ? npc.moodReasons.slice(0, 3) : [{ label: 'Rotina tranquila', delta: 0 }],
+    };
+  }
+
+  _syncMoodState(npc) {
+    const s = moodStateOf(npc);
+    if (npc.moodState !== s) {
+      npc.moodState = s;
+      npc.moodDirty = true;
+    }
+  }
+
+  addMoodEvent(npc, delta, reason, tag = null, tagDur = 12) {
+    if (!npc || npc.controlled) return;
+    npc.mood = clamp(npc.mood + delta, 0, 100);
+    if (tag) {
+      npc.moodTag = tag;
+      npc.moodTagT = Math.max(npc.moodTagT || 0, tagDur);
+    }
+    let ev = npc.moodEvents.find(e => e.label === reason);
+    if (ev) { ev.t = 16; ev.delta = delta; }
+    else {
+      npc.moodEvents.push({ label: reason, delta, t: 16 });
+      if (npc.moodEvents.length > 4) npc.moodEvents.shift();
+    }
+    // Show the event right away in the card/list.
+    const prev = npc.moodReasons || [];
+    const merged = [{ label: reason, delta }];
+    for (const r of prev) { if (r.label !== reason && merged.length < 3) merged.push(r); }
+    npc.moodReasons = merged;
+    this._syncMoodState(npc);
+    npc.moodDirty = true;
+  }
+
+  areaMoodEvent(cx, cz, radius, opts = {}) {
+    const delta = opts.delta ?? -8;
+    const reason = opts.reason ?? 'Susto recente';
+    const tag = opts.tag ?? 'fear';
+    const tagDur = opts.tagDur ?? 14;
+    const r2 = radius * radius;
+    let count = 0;
+    for (const npc of this.npcs) {
+      if (npc.controlled || npc.mode === 'home') continue;
+      const dx = npc.pos.x - cx, dz = npc.pos.z - cz;
+      if (dx * dx + dz * dz > r2) continue;
+      this.addMoodEvent(npc, delta, reason, tag, tagDur);
+      count++;
+    }
+    return count;
+  }
+
+  // City-wide mood beat (sirens, tremors, giant disasters): applies to every
+  // resident who is not currently under direct player control.
+  cityMoodEvent(opts = {}) {
+    const delta = opts.delta ?? -5;
+    const reason = opts.reason ?? 'Acontecimento na cidade';
+    const tag = opts.tag ?? 'fear';
+    const tagDur = opts.tagDur ?? 14;
+    let count = 0;
+    for (const npc of this.npcs) {
+      if (npc.controlled) continue;
+      this.addMoodEvent(npc, delta, reason, tag, tagDur);
+      count++;
+    }
+    return count;
+  }
+
+  // Main mood update every 2 seconds: ongoing causes, gradual recovery, tag
+  // decay and state/cue changes.
+  processMoodTick() {
+    for (const npc of this.npcs) {
+      if (npc.controlled) continue;
+      const causes = [];
+      let delta = 0;
+      const homeLost = !npc._home.active || npc._home.underConstruction;
+      const workLost = !npc._work.active || npc._work.underConstruction;
+
+      if (homeLost) {
+        delta -= 4.2;
+        causes.push({ label: 'Desabrigado(a) — casa em reconstrução', delta: -4.2 });
+        if (!npc.moodTag) npc.moodTag = 'grief';
+        npc.moodTagT = Math.max(npc.moodTagT || 0, MOOD_TICK + 1);
+      } else if (workLost) {
+        delta -= 1.2;
+        causes.push({ label: 'Local de trabalho destruído', delta: -1.2 });
+      }
+
+      if (npc.mode === 'home') {
+        delta += 2.2; causes.push({ label: 'Descansando em casa', delta: 2.2 });
+      } else if (npc.mode === 'leisure_idle') {
+        delta += 1.5; causes.push({ label: 'Tempo livre na cidade', delta: 1.5 });
+      } else if (npc.mode === 'work') {
+        delta -= 0.6; causes.push({ label: 'Expediente de trabalho', delta: -0.6 });
+      } else if (npc.mode === 'construction') {
+        delta -= 0.8; causes.push({ label: 'Trabalhando na obra', delta: -0.8 });
+      } else if (npc.mode === 'ragdoll') {
+        delta -= 2.6; causes.push({ label: 'Atordoado(a) no chão', delta: -2.6 });
+        if (!npc.moodTag) npc.moodTag = 'fear';
+        npc.moodTagT = Math.max(npc.moodTagT || 0, MOOD_TICK + 1);
+      } else if (npc.mode === 'walk') {
+        delta += 0.35;
+      }
+
+      // Gradual recovery towards the routine baseline.
+      const baseline = npc.mode === 'home' ? 82 : npc.mode === 'leisure_idle' ? 77 : npc.mode === 'work' ? 68 : 70;
+      delta += (baseline - npc.mood) * 0.07;
+      if (delta > 0.2 && npc.mood < baseline) {
+        causes.push({ label: 'Recuperando o ânimo', delta: Math.round(delta * 10) / 10 });
+      } else if (!causes.length) {
+        causes.push({ label: 'Rotina tranquila', delta: Math.round(delta * 10) / 10 });
+      }
+
+      // Active event reasons decay over ~16 s.
+      const activeEvents = [];
+      for (const e of npc.moodEvents) {
+        e.t -= MOOD_TICK;
+        if (e.t > 0) activeEvents.push(e);
+      }
+      npc.moodEvents = npc.moodEvents.filter(e => e.t > 0);
+
+      npc.moodTagT = Math.max(0, (npc.moodTagT || 0) - MOOD_TICK);
+      if (npc.moodTagT <= 0) npc.moodTag = null;
+
+      npc.mood = clamp(npc.mood + delta, 0, 100);
+      const reasons = [];
+      for (const e of activeEvents) reasons.push({ label: e.label, delta: e.delta });
+      for (const c of causes) { if (reasons.length < 3) reasons.push(c); }
+      npc.moodReasons = reasons.length ? reasons : [{ label: 'Rotina tranquila', delta: 0 }];
+      this._syncMoodState(npc);
+      npc.moodDirty = true;
+    }
+  }
+
+  _updateMoods(dt) {
+    this.moodAccum += dt;
+    if (this.moodAccum >= MOOD_TICK) {
+      this.moodAccum -= MOOD_TICK;
+      if (this.moodAccum > MOOD_TICK) this.moodAccum = 0;
+      this.processMoodTick();
+    }
+  }
+
   // ------------------------------------------------------------- routines
   initAtTime(hour) {
     for (const npc of this.npcs) {
+      if (npc.constructionSite) continue;
       npc.mode = ''; npc.want = null; npc.walk = null; npc.rag = null; npc.controlled = false; npc.hiddenDrawn = false;
       const want = this.effectiveWant(npc, hour);
       const homeDoor = this.city.nav.nodes[npc._home.doorNodeId];
@@ -151,9 +500,9 @@ export class Crowd {
     const minutes = (((hour % 24) + 24) % 24) * 60;
     let intent = 'home';
     for (const seg of npc.sched) { if (minutes >= seg.a && minutes < seg.b) { intent = seg.intent; break; } }
-    if (intent === 'work' && !npc._work.active) return 'leisure';
-    if (intent === 'home' && !npc._home.active) return 'leisure';
-    if (intent === 'leisure' && !npc._home.active && npc.mode === 'home') return 'leisure';
+    if (intent === 'work' && (!npc._work.active || npc._work.underConstruction)) return 'leisure';
+    if (intent === 'home' && (!npc._home.active || npc._home.underConstruction)) return 'leisure';
+    if (intent === 'leisure' && (!npc._home.active || npc._home.underConstruction) && npc.mode === 'home') return 'leisure';
     return intent;
   }
 
@@ -165,8 +514,9 @@ export class Crowd {
     const earlyLunch = npc.shift === 'early' && m >= 690 && m < 750;
     const preferPlaza = lunch || dinner || earlyLunch || npc.shift === 'night' || Math.random() < 0.45;
     let pool = preferPlaza ? nav.plazaPoi : nav.streetPoi;
+    if (npc.moodState === 'afraid' || npc.moodState === 'angry') pool = nav.plazaPoi;
+    if (npc.moodState === 'sad') pool = Math.random() < 0.5 ? nav.plazaPoi : nav.streetPoi;
     if (Math.random() < 0.14 && !lunch) pool = nav.plazaPoi;
-    // Avoid always picking the exact same spot for everybody.
     let id = pick(pool);
     if (id === fromId) id = pick(pool);
     return id;
@@ -178,7 +528,7 @@ export class Crowd {
     if (skipWalk) {
       const n = this.city.nav.nodes[target];
       npc.mode = 'leisure_idle'; npc.walk = null; npc.pos.x = n.x; npc.pos.z = n.z;
-      npc.waitTimer = 3 + Math.random() * 10; npc.yaw = Math.random() * TAU; npc.leisurePoi = target; npc.moving = false;
+      npc.waitTimer = (3 + Math.random() * 10) * moodWait(npc); npc.yaw = Math.random() * TAU; npc.leisurePoi = target; npc.moving = false;
     } else this.startTravel(npc, startNode, target, 'leisure');
   }
 
@@ -196,7 +546,6 @@ export class Crowd {
     const w = npc.walk;
     if (!w || w.nodes.length < 2) return;
     const nav = this.city.nav;
-    // move along the path until we've covered `fraction` of total length
     let total = 0;
     for (let i = 0; i < w.nodes.length - 1; i++) {
       const a = nav.nodes[w.nodes[i]], b = nav.nodes[w.nodes[i + 1]];
@@ -226,18 +575,18 @@ export class Crowd {
   }
 
   enterWant(npc, want, hour) {
-    if (npc.mode === 'ragdoll' || npc.controlled) return;
+    if (npc.mode === 'ragdoll' || npc.controlled || npc.mode === 'construction') return;
     if (want === 'home') {
       if (npc.mode === 'home') return;
       const b = npc._home;
-      if (!b.active) { this.forceLeisure(npc, this.nearestNodeId(npc)); return; }
+      if (!b.active || b.underConstruction) { this.forceLeisure(npc, this.nearestNodeId(npc)); return; }
       const start = npc.mode === 'work' ? npc._work.doorNodeId : this.nearestNodeId(npc);
       this.startTravel(npc, start, b.doorNodeId, 'home');
     } else if (want === 'work') {
       if (npc.mode === 'work') return;
       if (npc.mode === 'walk' && npc.walk.dest === 'work' && npc.walk.targetId === npc._work.doorNodeId) return;
       const b = npc._work;
-      if (!b.active) { this.forceLeisure(npc, this.nearestNodeId(npc)); return; }
+      if (!b.active || b.underConstruction) { this.forceLeisure(npc, this.nearestNodeId(npc)); return; }
       const start = npc.mode === 'home' ? npc._home.doorNodeId : this.nearestNodeId(npc);
       this.startTravel(npc, start, b.doorNodeId, 'work');
     } else {
@@ -259,11 +608,13 @@ export class Crowd {
     npc.walk = null; npc.moving = false;
     if (dest === 'work') {
       const b = npc._work;
-      if (b.active) this.placeInsideWork(npc, b); else npc.mode = '';
+      if (b.active && !b.underConstruction) this.placeInsideWork(npc, b); else npc.mode = '';
     } else if (dest === 'home') {
       npc.mode = 'home'; npc.hiddenDrawn = false;
     } else {
-      npc.mode = 'leisure_idle'; npc.waitTimer = 2.5 + Math.random() * 9; npc.leisurePoi = w ? w.targetId : -1;
+      npc.mode = 'leisure_idle';
+      npc.waitTimer = (2.5 + Math.random() * 9) * moodWait(npc);
+      npc.leisurePoi = w ? w.targetId : -1;
       npc.yaw = Math.random() * TAU;
     }
   }
@@ -278,8 +629,8 @@ export class Crowd {
       return true;
     }
     const ground = this.city.heightAt(npc.pos.x, npc.pos.z);
-    const isWork = npc.mode === 'work';
-    const y = (isWork ? npc.baseY : ground + 0.05) + 0.95;
+    const isStation = npc.mode === 'work' || npc.mode === 'construction';
+    const y = (isStation ? npc.baseY : ground + 0.05) + 0.95;
     const axis = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
     const startQ = new THREE.Quaternion().setFromAxisAngle(axis, (Math.random() - 0.5) * 0.7);
     npc.rag = {
@@ -288,6 +639,7 @@ export class Crowd {
       timer: 0, rest: 0, seed: Math.random() * 12, recover: opts.recover ?? (4.0 + Math.random() * 1.6),
     };
     npc.mode = 'ragdoll'; npc.walk = null; npc.moving = false; npc.pos.y = y; npc.hiddenDrawn = false;
+    this.addMoodEvent(npc, -9, 'Foi arremessado(a)', 'anger', 12);
     return true;
   }
 
@@ -331,9 +683,6 @@ export class Crowd {
     return hits;
   }
 
-  // Continuous radial force field used by black holes and tornadoes. Anyone
-  // caught by the field is thrown into a stylized ragdoll and then pulled /
-  // swirled around the core without ever being permanently removed.
   forceField(cx, cz, radius, dt, opts = {}) {
     const strength = opts.strength ?? 20;
     const swirl = opts.swirl ?? 8;
@@ -368,7 +717,6 @@ export class Crowd {
     return hits;
   }
 
-  // Nearest hit position to a point, including NPCs standing inside buildings.
   nearestHittable(x, z, radius) {
     let best = null, bd = radius;
     for (const npc of this.npcs) {
@@ -381,9 +729,119 @@ export class Crowd {
 
   recoverRagdoll(npc) {
     npc.rag = null; npc.walk = null;
+    if (npc.constructionSite) {
+      // Construction crew members rejoin their post instead of wandering off.
+      npc.mode = 'construction'; npc.want = null; npc.hiddenDrawn = false;
+      this.placeConstruction(npc, npc.constructionSite, npc.constructionSlot);
+      return;
+    }
     const nid = this.city.nav.nearest(clamp(npc.pos.x, -68.5, 68.5), clamp(npc.pos.z, -68.5, 68.5));
     const n = this.city.nav.nodes[nid];
     npc.pos.x = n.x; npc.pos.z = n.z; npc.mode = ''; npc.want = null; npc.moving = false;
+  }
+
+  // ------------------------------------------------------------- construction crew
+  _placeConstruction(npc, site, slot) {
+    const b = site.building;
+    const spot = npc.jobRole === 'architect'
+      ? site.spots.architect
+      : site.spots.builders[Math.max(0, (slot - 1) % site.spots.builders.length)];
+    const wx = b.x + spot.lx * b.cos + spot.lz * b.sin;
+    const wz = b.z - spot.lx * b.sin + spot.lz * b.cos;
+    npc.pos.x = wx; npc.pos.z = wz;
+    npc.baseY = this.city.heightAt(wx, wz) + 0.02;
+    npc.yaw = Math.atan2(b.x - wx, b.z - wz);
+    npc.animPhase = Math.random() * TAU;
+    npc.moving = false; npc.moveAmt = 0;
+  }
+
+  placeConstruction(npc, site, slot = 0) {
+    this._placeConstruction(npc, site, slot);
+  }
+
+  _assignConstruction(npc, site, slot) {
+    npc.constructionSite = site;
+    npc.constructionSlot = slot;
+    npc.mode = 'construction'; npc.want = null; npc.walk = null; npc.rag = null;
+    npc.hiddenDrawn = false; npc.controlled = false; npc.moving = false; npc.moveAmt = 0; npc.fxT = 0;
+    this._placeConstruction(npc, site, slot);
+  }
+
+  reserveWorkers(site) {
+    if (site.workers && site.workers.length) return { workers: site.workers, architect: site.architect, builders: site.builders };
+    const free = npc => npc && !npc.controlled && npc.mode !== 'ragdoll' && !npc.constructionSite;
+    const architect = this.npcs.find(n => n.jobRole === 'architect' && free(n));
+    if (!architect) return null;
+    const builders = [];
+    for (const n of this.npcs) {
+      if (builders.length >= 2) break;
+      if (n !== architect && n.jobRole === 'builder' && free(n)) builders.push(n);
+    }
+    if (!builders.length) return null;
+    this._assignConstruction(architect, site, 0);
+    builders.forEach((b, i) => this._assignConstruction(b, site, i + 1));
+    return { workers: [architect, ...builders], architect, builders };
+  }
+
+  workersLive(site) {
+    if (!site.workers || !site.workers.length) return false;
+    for (const npc of site.workers) {
+      if (!npc) return false;
+      if (npc.controlled || npc.mode === 'ragdoll' || npc.mode !== 'construction') return false;
+    }
+    return true;
+  }
+
+  reattachWorkers(site) {
+    if (!site.workers) return;
+    for (const npc of site.workers) {
+      if (!npc || npc.controlled || npc.constructionSite !== site) continue;
+      if (npc.mode === 'ragdoll') continue;
+      if (npc.mode !== 'construction') {
+        npc.mode = 'construction'; npc.want = null; npc.walk = null; npc.hiddenDrawn = false;
+        this._placeConstruction(npc, site, npc.constructionSlot || 0);
+      }
+    }
+  }
+
+  releaseWorkers(site) {
+    if (!site || !site.workers) return;
+    for (const npc of site.workers) {
+      if (!npc || npc.constructionSite !== site) continue;
+      npc.constructionSite = null;
+      npc.constructionSlot = -1;
+      if (npc.mode === 'construction') {
+        npc.mode = ''; npc.want = null; npc.walk = null; npc.moving = false; npc.hiddenDrawn = false;
+        const nid = this.city.nav.nearest(clamp(npc.pos.x, -68.5, 68.5), clamp(npc.pos.z, -68.5, 68.5));
+        const n = this.city.nav.nodes[nid];
+        npc.pos.x = n.x; npc.pos.z = n.z;
+      }
+    }
+    site.workers = [];
+    site.architect = null;
+    site.builders = [];
+  }
+
+  releaseAllWorkers() {
+    for (const npc of this.npcs) {
+      if (!npc.constructionSite) continue;
+      const site = npc.constructionSite;
+      const list = site.workers || [];
+      this.releaseWorkers({ ...site, workers: list.filter(w => w.constructionSite === site) });
+    }
+  }
+
+  onBuildingRestored(b) {
+    for (const npc of this.npcs) {
+      if (npc.controlled) continue;
+      if (npc.homeId === b.index) {
+        npc.moodTag = null; npc.moodTagT = 0;
+        this.addMoodEvent(npc, 26, 'Casa reconstruída', null, 0);
+      } else if (npc.workId === b.index) {
+        npc.moodTag = null; npc.moodTagT = 0;
+        this.addMoodEvent(npc, 12, 'Local de trabalho reaberto', null, 0);
+      }
+    }
   }
 
   // ------------------------------------------------------------- possession
@@ -391,9 +849,12 @@ export class Crowd {
     const npc = this.npcs[npcId];
     if (!npc) return null;
     if (npc.mode === 'ragdoll') this.recoverRagdoll(npc);
+    if (npc.mode === 'construction') {
+      // Temporarily step away from the construction site; the site waits.
+      npc.constructionSite = npc.constructionSite;
+      npc.mode = 'leisure_idle'; npc.want = null;
+    }
     if (npc.mode === 'home' || npc.mode === 'work') {
-      // Step outside so the player starts the situation on the street, never
-      // boxed inside a hollow building shell.
       const b = npc.mode === 'work' ? npc._work : npc._home;
       const n = this.city.nav.nodes[b.doorNodeId] || this.city.nav.nodes[this.nearestNodeId(npc)];
       npc.pos.x = n.x; npc.pos.z = n.z; npc.mode = 'leisure_idle'; npc.want = null;
@@ -409,39 +870,50 @@ export class Crowd {
     npc.controlled = false; npc.mode = ''; npc.want = null; npc.walk = null; npc.rag = null;
     const nid = this.city.nav.nearest(x, z);
     const n = this.city.nav.nodes[nid];
-    // If released far from the sidewalk network, snap to the nearest node.
     const far = Math.hypot(x - n.x, z - n.z) > 1.6;
     npc.pos.x = far ? n.x : x; npc.pos.z = far ? n.z : z; npc.yaw = yaw;
     npc.waitTimer = 1.5 + Math.random() * 3;
   }
 
   onBuildingCollapse(b, opts = {}) {
-    // Workers caught inside tumble out through the entrance; residents become unhoused.
     for (const npc of this.npcs) {
       if (npc.controlled || npc.mode === 'ragdoll') continue;
       if (npc.mode === 'work' && npc.workId === b.index) {
         const out = b.doorOut;
-        const dx = Math.cos(b.angle || b.yaw), dz = -Math.sin(b.yaw);
         const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw);
         npc.pos.x = out.x; npc.pos.z = out.z;
         this.ragdollize(npc, fx * 7 + (Math.random() - 0.5) * 5, 4 + Math.random() * 3, fz * 7 + (Math.random() - 0.5) * 5, { recover: 4.5 });
       }
     }
+    this.areaMoodEvent(b.x, b.z, Math.max(24, b.size * 2.4), {
+      delta: -8, reason: 'Viu um prédio desabar', tag: 'fear', tagDur: 16,
+    });
   }
 
   onRebuild() {
+    this.releaseAllWorkers();
     for (const npc of this.npcs) {
       if (npc.mode === 'ragdoll') this.recoverRagdoll(npc);
+      if (npc.mode === 'construction') npc.mode = '';
+      npc.constructionSite = null; npc.constructionSlot = -1;
       npc.want = null;
+      if (!npc.controlled) {
+        npc.mood = clamp(npc.mood + 10, 0, 100);
+        npc.moodTag = null; npc.moodTagT = 0; npc.moodEvents = [];
+        npc.moodReasons = [{ label: 'Cidade reconstruída', delta: 10 }];
+        this._syncMoodState(npc);
+        npc.moodDirty = true;
+      }
     }
   }
 
   // ------------------------------------------------------------- update
   update(dt, hour, time) {
     this.hour = hour; this.time = time;
+    this._updateMoods(dt);
     for (const npc of this.npcs) this.updateNpc(npc, dt, hour, time);
     this.renderCrowd(dt, time);
-    // highlight ring follows its npc
+    this.renderMoodCues(time);
     if (this.marker.visible && this.markerNpc >= 0) {
       const npc = this.npcs[this.markerNpc];
       if (npc && npc.mode !== 'home' && !npc.controlled) {
@@ -450,6 +922,90 @@ export class Crowd {
         const sc = 1 + Math.sin(time * 4) * 0.08;
         this.marker.scale.set(sc, 1, sc);
       } else this.marker.visible = false;
+    }
+  }
+
+  _nearestThreat(npc) {
+    if (!this.hazards.length || npc.mode === 'home') return null;
+    let best = null, bestScore = Infinity;
+    const afraid = npc.moodState === 'afraid';
+    for (const h of this.hazards) {
+      const dx = npc.pos.x - h.x, dz = npc.pos.z - h.z;
+      const d = Math.hypot(dx, dz);
+      const reach = h.r * (afraid ? 2.0 : 1.4);
+      if (d > reach) continue;
+      const score = d / Math.max(0.1, h.r);
+      if (score < bestScore) { bestScore = score; best = h; }
+    }
+    return best;
+  }
+
+  _fleeStep(npc, h, dt) {
+    let dx = npc.pos.x - h.x, dz = npc.pos.z - h.z;
+    let d = Math.hypot(dx, dz);
+    if (d < 0.05) {
+      const a = npc.seed * TAU + (npc.index || 0) * 1.7;
+      dx = Math.cos(a); dz = Math.sin(a); d = 1;
+    }
+    // A worker caught inside a shop leaves the work station to flee outside.
+    if (npc.mode === 'work') { npc.mode = ''; npc.want = null; npc.leisurePoi = -1; }
+    const nx = dx / d, nz = dz / d;
+    const speed = npc.speed * (npc.moodState === 'afraid' ? 1.95 : 1.5);
+    npc.pos.x = clamp(npc.pos.x + nx * speed * dt, -67.2, 67.2);
+    npc.pos.z = clamp(npc.pos.z + nz * speed * dt, -67.2, 67.2);
+    npc.yaw = Math.atan2(nx, nz);
+    npc.animPhase += dt * 10;
+    npc.moving = true;
+  }
+
+  _activeWorkStyle(npc) {
+    if (npc.mode === 'construction') {
+      const stage = npc.constructionSite?.stage?.id || 'analysis';
+      if (npc.jobRole === 'architect') return TOOL_STYLES.blueprint;
+      if (stage === 'prep' || stage === 'cleanup') return TOOL_STYLES.box;
+      return TOOL_STYLES.hammer;
+    }
+    return npc.workStyle || TOOL_STYLES.tablet;
+  }
+
+  _updateConstructionNpc(npc, dt, time) {
+    npc.moving = false;
+    const site = npc.constructionSite;
+    if (site && site.building) {
+      const b = site.building;
+      npc.yaw = Math.atan2(b.x - npc.pos.x, b.z - npc.pos.z);
+    }
+    const style = this._activeWorkStyle(npc);
+    npc.animPhase += dt * animSpeed(style.anim, true);
+    this._updateWorkFx(npc, dt, style);
+  }
+
+  _updateWorkFx(npc, dt, style) {
+    npc.fxT = (npc.fxT || 0) - dt;
+    if (npc.fxT > 0) return;
+    const cam = this.city.camera ? this.city.camera.position : null;
+    if (cam) {
+      const dcx = npc.pos.x - cam.x, dcz = npc.pos.z - cam.z;
+      if (dcx * dcx + dcz * dcz > 62 * 62) { npc.fxT = 0.6; return; }
+    }
+    const fx = Math.sin(npc.yaw), fz = Math.cos(npc.yaw);
+    const y = (npc.mode === 'work' || npc.mode === 'construction') ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
+    const effect = style.effect;
+    if (effect === 'steam') {
+      npc.fxT = 1.15 + Math.random() * 0.7;
+      this.fx.steam(npc.pos.x + fx * 0.28, y + 0.98, npc.pos.z + fz * 0.28, 1);
+    } else if (effect === 'spark') {
+      npc.fxT = 1.35 + Math.random() * 0.8;
+      this.fx.sparkPuff(npc.pos.x + fx * 0.45, y + 0.95, npc.pos.z + fz * 0.45, 2, 0xffd166);
+    } else if (effect === 'water') {
+      npc.fxT = 0.42;
+      this.fx.waterJet(npc.pos.x + fx * 0.5, y + 1.05, npc.pos.z + fz * 0.5, fx, 0.12, fz, 1, 0.45);
+    } else if (effect === 'dust') {
+      npc.fxT = 0.85 + Math.random() * 0.55;
+      this.fx.dustPuff(npc.pos.x + fx * 0.4, y + 0.12, npc.pos.z + fz * 0.4, 1, { radius: 0.5, life: 0.85, speed: 1.5, up: 0.8, color: 0xd8ccba });
+      if (Math.random() < 0.4) this.fx.sparkPuff(npc.pos.x + fx * 0.45, y + 0.7, npc.pos.z + fz * 0.45, 1, 0xffd166);
+    } else {
+      npc.fxT = 2.0;
     }
   }
 
@@ -470,10 +1026,8 @@ export class Crowd {
         r.vx *= 0.7; r.vz *= 0.7; r.ang.multiplyScalar(0.66);
         if (Math.abs(r.vy) < 1.1 && Math.hypot(r.vx, r.vz) < 0.8) r.rest += dt; else r.rest = 0;
       }
-      // map bounds
       if (Math.abs(npc.pos.x) > 69) { npc.pos.x = Math.sign(npc.pos.x) * 69; r.vx *= -0.45; }
       if (Math.abs(npc.pos.z) > 69) { npc.pos.z = Math.sign(npc.pos.z) * 69; r.vz *= -0.45; }
-      // integrate quaternion by angular velocity
       const ang = r.ang.length();
       if (ang > 0.01) {
         _q.setFromAxisAngle(_p.copy(r.ang).multiplyScalar(1 / ang), ang * dt);
@@ -481,6 +1035,22 @@ export class Crowd {
       }
       if (r.timer > r.recover || (r.rest > 1.0 && r.timer > 1.4)) this.recoverRagdoll(npc);
       return;
+    }
+
+    if (npc.mode === 'construction') {
+      this._updateConstructionNpc(npc, dt, time);
+      npc.moveAmt = damp(npc.moveAmt, 0, 8, dt);
+      return;
+    }
+
+    // Afraid citizens (and anyone close to a hazard) run away from danger.
+    if (this.hazards.length) {
+      const threat = this._nearestThreat(npc);
+      if (threat) {
+        this._fleeStep(npc, threat, dt);
+        npc.moveAmt = damp(npc.moveAmt, 1, 8, dt);
+        return;
+      }
     }
 
     const want = this.effectiveWant(npc, hour);
@@ -492,7 +1062,7 @@ export class Crowd {
       const w = npc.walk;
       if (!w) { npc.mode = ''; return; }
       const nav = this.city.nav;
-      let step = npc.speed * dt;
+      let step = npc.speed * moodSpeed(npc) * dt;
       let guard = 0;
       npc.moving = true;
       while (step > 0 && guard++ < 4) {
@@ -509,7 +1079,7 @@ export class Crowd {
           step = 0;
         }
       }
-      npc.animPhase += dt * 5.2;
+      npc.animPhase += dt * 5.2 * (npc.moodState === 'angry' ? 1.15 : npc.moodState === 'sad' ? 0.85 : 1);
     } else if (npc.mode === 'leisure_idle') {
       npc.moving = false;
       npc.waitTimer -= dt;
@@ -522,45 +1092,238 @@ export class Crowd {
       npc.animPhase += dt * 0.4;
     } else if (npc.mode === 'work') {
       npc.moving = false;
-      npc.animPhase += dt * 0.5;
+      const style = this._activeWorkStyle(npc);
+      npc.animPhase += dt * animSpeed(style.anim);
+      this._updateWorkFx(npc, dt, style);
     } else {
       npc.moving = false;
     }
     npc.moveAmt = damp(npc.moveAmt, npc.moving ? 1 : 0, 8, dt);
   }
 
+  _setToolLocal(mesh, i, root, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0) {
+    _e.set(rx, ry, rz);
+    _q.setFromEuler(_e);
+    _loc.compose(_p.set(x, y, z), _q, _s.set(sx, sy, sz));
+    _out.multiplyMatrices(root, _loc);
+    mesh.setMatrixAt(i, _out);
+  }
+
+  _poseTool(npc, i, root, style, time) {
+    const ph = npc.animPhase;
+    const b = style.body, h = style.head;
+    let bx = 0.36, by = 1.06, bz = 0.3, brx = 0.2, bry = 0, brz = 0, bs = 1;
+    let hx = bx, hy = by + 0.16, hz = bz, hrx = brx, hry = 0, hrz = 0, hs = 1;
+    let flip = true; // swap body/head placement where the tool head leads
+    switch (style.anim) {
+      case 'plan':
+        bx = 0; by = 1.0; bz = 0.5; brx = -0.65; bry = 0; brz = 0;
+        hx = 0; hy = 1.02; hz = 0.5; hrx = -0.65;
+        break;
+      case 'type':
+        bx = 0; by = 0.98; bz = 0.5; brx = -0.75;
+        hx = 0; hy = 1.0; hz = 0.515; hrx = -0.75;
+        break;
+      case 'write':
+        bx = 0; by = 1.0; bz = 0.48; brx = -0.7;
+        hx = 0.08 + Math.sin(ph * 3) * 0.06; hy = 1.03; hz = 0.5; hrx = -0.7;
+        break;
+      case 'exam':
+        bx = 0.3; by = 1.12 + Math.sin(ph) * 0.04; bz = 0.3; brx = -0.8;
+        hx = 0.3; hy = 1.32 + Math.sin(ph) * 0.04; hz = 0.3; hrx = -0.8;
+        break;
+      case 'patrol':
+        bx = 0.26; by = 1.44; bz = 0.24; brx = -0.6;
+        hx = 0.26; hy = 1.56; hz = 0.25; hrx = -0.6;
+        break;
+      case 'spray':
+        bx = 0.05; by = 1.18 + Math.sin(ph * 2) * 0.015; bz = 0.52; brx = -0.1 + Math.sin(ph) * 0.03;
+        hx = 0.05; hy = 1.18; hz = 0.78; hrx = -0.1;
+        break;
+      case 'stir': {
+        const a = Math.sin(ph), c = Math.cos(ph);
+        bx = 0; by = 0.96; bz = 0.46; brx = -0.9;
+        hx = 0.3 * c; hy = 1.02; hz = 0.44 + 0.22 * a; hrx = -0.9;
+        break;
+      }
+      case 'serve':
+        bx = 0.28; by = 1.25; bz = 0.42; brx = -0.15;
+        hx = 0.28; hy = 1.32; hz = 0.42; hrx = -0.15;
+        break;
+      case 'stock': {
+        const a = Math.sin(ph) * 0.35;
+        bx = 0.3; by = 1.05 + a * 0.35; bz = 0.34; brx = -0.4 + a;
+        hx = 0.3; hy = 1.18 + a * 0.35; hz = 0.34; hrx = brx;
+        break;
+      }
+      case 'sort':
+        bx = 0.3; by = 1.05 + Math.sin(ph * 1.5) * 0.06; bz = 0.34; brx = -0.6;
+        hx = 0.3; hy = 1.26 + Math.sin(ph * 1.5) * 0.06; hz = 0.34; hrx = -0.6;
+        break;
+      case 'repair': {
+        const sw = Math.sin(ph * 2.2) * 0.3;
+        bx = 0.34; by = 1.02 + sw * 0.05; bz = 0.34; brx = -0.8 + sw;
+        hx = 0.34; hy = 1.24 + sw * 0.12; hz = 0.44 + sw * 0.1; hrx = brx;
+        break;
+      }
+      case 'hammer': {
+        const sw = Math.sin(ph);
+        bx = 0.34; by = 1.14 + sw * 0.18; bz = 0.32; brx = -1.15 + sw * 0.85;
+        hx = 0.34; hy = 1.42 + sw * 0.32; hz = 0.2 + sw * 0.35; hrx = brx;
+        break;
+      }
+      default:
+        break;
+    }
+    // For most held tools the "head" sits further up the body; for flat items
+    // it acts as the paper/screen insert.
+    if (flip) {
+      this._setToolLocal(this.toolMesh, i, root, bx, by, bz, b[0] * bs, b[1] * bs, b[2] * bs, brx, bry, brz);
+      this._setToolLocal(this.toolHeadMesh, i, root, hx, hy, hz, h[0] * hs, h[1] * hs, h[2] * hs, hrx, hry, hrz);
+    }
+  }
+
   renderCrowd(dt, time) {
+    let toolColorDirty = false;
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
       if (npc.mode === 'home' || npc.controlled) { this.hideAt(i, npc); continue; }
       npc.hiddenDrawn = false;
-      if (npc.mode === 'ragdoll') { this.poseRagdoll(i, npc, time); continue; }
-      const ground = npc.mode === 'work' ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
-      const m = npc.moveAmt;
-      const bob = Math.abs(Math.sin(npc.animPhase)) * 0.035 * m + Math.sin(time * 1.8 + npc.seed * 12) * 0.012 * (1 - m);
+      if (npc.mode === 'ragdoll') {
+        this.poseRagdoll(i, npc, time);
+        this.toolMesh.setMatrixAt(i, ZERO);
+        this.toolHeadMesh.setMatrixAt(i, ZERO);
+        npc._toolOn = false;
+        continue;
+      }
+      const working = npc.mode === 'work' || npc.mode === 'construction';
+      const ground = working ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
+      const m = npc.moving ? npc.moveAmt : 0;
+      let bob = Math.abs(Math.sin(npc.animPhase)) * 0.035 * m + Math.sin(time * 1.8 + npc.seed * 12) * 0.012 * (1 - m);
       _e.set(0, npc.yaw, 0);
       _q.setFromEuler(_e);
       _p.set(npc.pos.x, ground + bob, npc.pos.z);
       _root.compose(_p, _q, _s.set(1, 1, 1));
+
       const swing = Math.sin(npc.animPhase) * 0.62 * m;
-      const armSw = Math.sin(npc.animPhase) * 0.5 * m;
+      let armSw = Math.sin(npc.animPhase) * 0.5 * m;
       const idleArm = Math.sin(time * 1.6 + npc.seed * 9) * 0.05 * (1 - m);
+      let armLx = -armSw + idleArm, armRx = armSw - idleArm, armLz = -0.09, armRz = 0.09;
+      let headY = 1.605, headX = 0;
+      // Mood posture cues.
+      if (!working) {
+        if (npc.moodState === 'sad') {
+          headY -= 0.035; headX = 0.08;
+          armLx += 0.18; armRx += 0.18;
+        } else if (npc.moodState === 'angry') {
+          armSw *= 1.35; armLx = -armSw + idleArm; armRx = armSw - idleArm;
+          headY -= 0.01;
+        } else if (npc.moodState === 'afraid') {
+          headY += Math.sin(time * 22 + npc.seed * 20) * 0.012;
+          armLx = -0.75 + Math.sin(time * 19) * 0.05; armRx = -0.75 - Math.sin(time * 19) * 0.05;
+          armLz = -0.22; armRz = 0.22;
+        } else if (npc.moodState === 'happy') {
+          bob += Math.abs(Math.sin(time * 3 + npc.seed * 12)) * 0.02;
+        }
+      }
+
+      let style = null;
+      let ph = npc.animPhase;
+      if (working) {
+        style = this._activeWorkStyle(npc);
+        ph = npc.animPhase;
+        headY -= style.anim === 'plan' || style.anim === 'type' || style.anim === 'write' || style.anim === 'stir' || style.anim === 'repair' || style.anim === 'hammer' ? 0.03 : 0.015;
+        const s = Math.sin(ph);
+        switch (style.anim) {
+          case 'type':
+            armLx = -0.95 + Math.sin(ph * 2) * 0.14; armRx = -0.95 + Math.sin(ph * 2 + Math.PI) * 0.14;
+            armLz = -0.16; armRz = 0.16; break;
+          case 'exam':
+            armRx = -1.05 + Math.sin(ph) * 0.2; armLx = -0.45; armRz = 0.2; break;
+          case 'plan':
+            armLx = armRx = -0.9 + Math.sin(ph) * 0.04; armLz = -0.2; armRz = 0.2; break;
+          case 'write':
+            armRx = -1.02 + Math.sin(ph * 3) * 0.12; armLx = -0.7; armRz = 0.2; break;
+          case 'patrol':
+            armRx = -1.3 + Math.sin(ph * 0.7) * 0.22; armLx = 0.12 + Math.sin(ph * 0.7) * 0.16; armRz = 0.28; break;
+          case 'spray':
+            armLx = armRx = -1.08 + Math.sin(ph * 1.3) * 0.05; armLz = -0.2; armRz = 0.2; break;
+          case 'stir':
+            armRx = -1.02 + Math.sin(ph) * 0.1; armRz = 0.22 + Math.cos(ph) * 0.14; armLx = -0.5; break;
+          case 'serve':
+            armRx = -1.35 + Math.sin(ph) * 0.05; armRz = 0.26; armLx = -0.2 + Math.sin(ph * 0.6) * 0.1; break;
+          case 'stock':
+            armLx = -1.05 + Math.sin(ph) * 0.45; armRx = -0.78; armLz = -0.16; break;
+          case 'sort':
+            armRx = -1.0 + Math.sin(ph * 1.5) * 0.22; armLx = -0.8 + Math.sin(ph * 1.5 + 3) * 0.12; break;
+          case 'repair':
+            armRx = -0.98 + Math.sin(ph * 2.2) * 0.22; armRz = 0.18 + Math.sin(ph * 2.2) * 0.18; armLx = -0.82; break;
+          case 'hammer':
+            armRx = -1.65 + s * 0.95; armRz = 0.14; armLx = -0.55; break;
+          default: break;
+        }
+        // Keep tool colors in sync with the active style.
+        if (npc._toolKey !== style.key) {
+          npc._toolKey = style.key;
+          this.toolMesh.setColorAt(i, _c.set(style.color));
+          this.toolHeadMesh.setColorAt(i, _c.set(style.headColor));
+          toolColorDirty = true;
+        }
+      } else if (npc._toolOn) {
+        this.toolMesh.setMatrixAt(i, ZERO);
+        this.toolHeadMesh.setMatrixAt(i, ZERO);
+        npc._toolOn = false;
+      }
+
       // torso, head, hair
       this.setSimple(this.torsoMesh, i, _root, 0, 1.18, 0);
-      this.setSimple(this.headMesh, i, _root, 0, 1.605, 0);
-      _loc.compose(_p.set(0, 1.628, -0.022), _q.identity(), _s.set(1.06, 1.0, 1.08));
+      this.setSimple(this.headMesh, i, _root, 0, headY, 0.015 + headX);
+      _loc.compose(_p.set(0, headY + 0.023, -0.022 + headX), _q.identity(), _s.set(1.06, 1.0, 1.08));
       _out.multiplyMatrices(_root, _loc); this.hairMesh.setMatrixAt(i, _out);
       // legs
       this.setLimb(this.legLMesh, i, _root, -0.125, 0.86, 0, swing, 0, 0, 0.41);
       this.setLimb(this.legRMesh, i, _root, 0.125, 0.86, 0, -swing, 0, 0, 0.41);
       // arms
-      this.setLimb(this.armLMesh, i, _root, -0.315, 1.435, 0, -armSw + idleArm, 0, -0.09, 0.31);
-      this.setLimb(this.armRMesh, i, _root, 0.315, 1.435, 0, armSw - idleArm, 0, 0.09, 0.31);
+      this.setLimb(this.armLMesh, i, _root, -0.315, 1.435, 0, armLx, 0, armLz, 0.31);
+      this.setLimb(this.armRMesh, i, _root, 0.315, 1.435, 0, armRx, 0, armRz, 0.31);
       // contact shadow
       _loc.compose(_p.set(npc.pos.x, ground + 0.035, npc.pos.z), _q.identity(), _s.set(1.05, 1, 1.05));
       this.shadowMesh.setMatrixAt(i, _loc);
+      // hand tool
+      if (working && style) {
+        this._poseTool(npc, i, _root, style, time);
+        npc._toolOn = true;
+      }
     }
     for (const m of this.partMeshes) m.instanceMatrix.needsUpdate = true;
+    if (toolColorDirty) {
+      if (this.toolMesh.instanceColor) this.toolMesh.instanceColor.needsUpdate = true;
+      if (this.toolHeadMesh.instanceColor) this.toolHeadMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  renderMoodCues(time) {
+    if (!this.moodCues) return;
+    for (const key of MOOD_KEYS) {
+      const cue = this.moodCues[key];
+      const pos = cue.pos;
+      let any = false;
+      for (let i = 0; i < this.npcs.length; i++) {
+        const npc = this.npcs[i];
+        const show = npc.moodState === key && npc.mode !== 'home' && !npc.controlled && npc.mode !== 'ragdoll';
+        if (!show) { pos[i * 3 + 1] = -999; continue; }
+        any = true;
+        const base = (npc.mode === 'work' || npc.mode === 'construction') ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
+        pos[i * 3] = npc.pos.x;
+        pos[i * 3 + 1] = base + 2.28 + Math.sin(time * 2.4 + npc.seed * 14) * 0.06;
+        pos[i * 3 + 2] = npc.pos.z;
+      }
+      if (any || cue.active) {
+        cue.geo.attributes.position.needsUpdate = true;
+      }
+      cue.active = any;
+      cue.points.visible = any;
+    }
   }
 
   setSimple(mesh, i, root, x, y, z) {
@@ -601,11 +1364,13 @@ export class Crowd {
     if (npc.hiddenDrawn) return;
     for (const m of this.partMeshes) m.setMatrixAt(i, ZERO);
     npc.hiddenDrawn = true;
+    npc._toolOn = false;
   }
 
   // ------------------------------------------------------------- info
   status(npc) {
     if (npc.controlled) return 'Sob seu controle';
+    if (npc.mode === 'construction') return `Reconstruindo · ${npc.constructionSite?.building?.name || 'obra'}`;
     if (npc.mode === 'home') return `Em casa · ${npc._home.name}`;
     if (npc.mode === 'work') return `Trabalhando · ${npc._work.name}`;
     if (npc.mode === 'ragdoll') return 'Atordoado(a) · ragdoll';
@@ -623,6 +1388,7 @@ export class Crowd {
       npc, name: npc.name, age: npc.age, job: npc.job, jobIcon: npc.jobIcon, jobColor: npc.jobColor,
       home: npc._home.name, work: npc._work.name, shift: SHIFT_LABEL[npc.shift], routine: ROUTINES[npc.shift],
       status: this.status(npc), shirt: npc.shirt,
+      mood: this.getMoodInfo(npc),
     };
   }
 
@@ -634,7 +1400,7 @@ export class Crowd {
 
   chestWorld(npc) {
     if (npc.mode === 'ragdoll') return { x: npc.pos.x, y: npc.pos.y, z: npc.pos.z };
-    const g = npc.mode === 'work' ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
+    const g = (npc.mode === 'work' || npc.mode === 'construction') ? npc.baseY : this.city.heightAt(npc.pos.x, npc.pos.z) + 0.02;
     return { x: npc.pos.x, y: g + 1.12, z: npc.pos.z };
   }
 }

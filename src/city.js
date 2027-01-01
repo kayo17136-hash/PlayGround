@@ -4,6 +4,7 @@ import { clamp, smoothstep, TAU, GeoBuilder } from './utils.js';
 import { makeCityMapTexture, makeSignAtlas, makeGlowTexture } from './city_map.js';
 import { NavGraph } from './nav.js';
 import { buildProps } from './props.js';
+import { initFurniture, setFurnitureState } from './furniture.js';
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _m = new THREE.Matrix4();
@@ -68,6 +69,10 @@ export class City {
     this.initBuildings();
     buildProps(this);
     this.finalizeInstances(scene);
+    // Scaled indoor furniture shares three instanced draws and is culled by
+    // the same proximity range as the interior shell.
+    initFurniture(this);
+    this.interiorRange = WORLD.interiorRange;
     this.initDebris();
     this.initInteriorCulling();
     for (const b of this.buildings) {
@@ -77,7 +82,7 @@ export class City {
       b.doorWorld = { x: dW.x, z: dW.z };
     }
     this.nav = new NavGraph().build(this);
-    this.stats = { blocks: this.blocks.length, windows: this.windows.length, buildings: this.buildings.length };
+    this.stats = { blocks: this.blocks.length, windows: this.windows.length, buildings: this.buildings.length, furniture: this.furniture ? this.furniture.items.length : 0 };
     this._nightApplied = -1;
     this.updateSky(1, 0, true);
   }
@@ -871,7 +876,14 @@ export class City {
       const b = g.b;
       const dx = camPos.x - b.x, dy = camPos.y - b.H * 0.5, dz = camPos.z - b.z;
       const far = dx * dx + dy * dy + dz * dz > range2;
+      // Buildings being rebuilt are driven by the reconstruction stage visuals.
+      if (b.underConstruction) continue;
       const hide = !b.active || far;
+      // Furniture follows the same proximity rule (and reveal progress).
+      if (!b.underConstruction) {
+        const showFurniture = !hide && b.active !== false;
+        setFurnitureState(this, b, showFurniture, b.furnitureReveal ?? 1);
+      }
       if (g.hidden === hide) continue;
       g.hidden = hide;
       for (const id of g.blocks) {
@@ -972,6 +984,22 @@ export class City {
     this.debrisMesh.instanceMatrix.needsUpdate = true;
   }
 
+  clearDebrisNear(x, z, radius) {
+    let dirty = false;
+    const r2 = radius * radius;
+    for (let i = 0; i < this.debris.length; i++) {
+      const d = this.debris[i];
+      if (!d.active) continue;
+      const dx = d.pos.x - x, dz = d.pos.z - z;
+      if (dx * dx + dz * dz > r2) continue;
+      d.active = false;
+      this.debrisActive = Math.max(0, this.debrisActive - 1);
+      this.debrisMesh.setMatrixAt(i, ZERO);
+      dirty = true;
+    }
+    if (dirty) this.debrisMesh.instanceMatrix.needsUpdate = true;
+  }
+
   // ---------------------------------------------------------------- damage
   hideBlock(rec, id) {
     this.blockMesh.setMatrixAt(id, ZERO);
@@ -979,8 +1007,10 @@ export class City {
   }
 
   collapseBuilding(b, opts = {}) {
-    if (!b.active) return false;
+    if (!b.active || b.underConstruction) return false;
     b.active = false; b.collapsed = true;
+    b.furnitureReveal = 0;
+    setFurnitureState(this, b, false);
     for (const id of b.blockIds) {
       const rec = this.blocks[id];
       if (rec.alive) { rec.alive = false; this.blockMesh.setMatrixAt(id, ZERO); b.removed++; }
@@ -1094,7 +1124,8 @@ export class City {
       if (!rec.alive) { rec.alive = true; this.blockMesh.setMatrixAt(i, rec.baseMatrix); }
     }
     for (const b of this.buildings) {
-      b.active = true; b.collapsed = false; b.removed = 0;
+      b.active = true; b.collapsed = false; b.removed = 0; b.underConstruction = false;
+      b.furnitureReveal = 1;
       this.setSignVisible(b, true);
       for (const wid of b.windowIds) {
         const w = this.windows[wid];
@@ -1106,6 +1137,7 @@ export class City {
         const l = this.lightRecs[lid];
         if (l.hidden) { l.hidden = false; this.lightMesh.setMatrixAt(lid, l.baseMatrix); }
       }
+      setFurnitureState(this, b, true, 1);
     }
     this.blockMesh.instanceMatrix.needsUpdate = true;
     this.windowMesh.instanceMatrix.needsUpdate = true;
@@ -1115,6 +1147,128 @@ export class City {
     this.updateSky(1, this._night || 0, true);
     this.invalidateInteriorCulling();
     this.updateInteriorCulling(this.camera ? this.camera.position : null);
+  }
+
+  // ------------------------------------------------- staged reconstruction art
+  // These helpers let the reconstruction controller reveal a damaged building
+  // piece by piece while leaving the exact original matrices untouched.
+  reconBegin(b) {
+    b.underConstruction = true;
+    b.furnitureReveal = 0;
+    b._reconShown = new Set();
+    setFurnitureState(this, b, false);
+    for (const id of b.blockIds) {
+      this.blockMesh.setMatrixAt(id, ZERO);
+    }
+    for (const wid of b.windowIds) {
+      this.windows[wid].hidden = true;
+      this.windowMesh.setMatrixAt(wid, ZERO);
+    }
+    for (const lid of b.lightIds) {
+      this.lightRecs[lid].hidden = true;
+      this.lightMesh.setMatrixAt(lid, ZERO);
+    }
+    this.setSignVisible(b, false);
+    this.blockMesh.instanceMatrix.needsUpdate = true;
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  reconShowFoundation(b) {
+    let dirty = false;
+    const shown = b._reconShown;
+    for (const id of b.blockIds) {
+      const rec = this.blocks[id];
+      const isSlab = rec.kind === 'floor' && rec.lp.y < 0.45;
+      if (isSlab && !shown.has(id)) {
+        shown.add(id);
+        this.blockMesh.setMatrixAt(id, rec.baseMatrix);
+        dirty = true;
+      }
+    }
+    if (dirty) this.blockMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  reconRevealUpTo(b, maxY, includeRoof = false) {
+    let dirty = false, winDirty = false, lightDirty = false;
+    const shown = b._reconShown;
+    for (const id of b.blockIds) {
+      if (shown.has(id)) continue;
+      const rec = this.blocks[id];
+      const isRoofPiece = rec.kind === 'roof' || rec.lp.y > b.H + 0.02;
+      if (includeRoof ? true : (!isRoofPiece && rec.lp.y <= maxY)) {
+        shown.add(id);
+        this.blockMesh.setMatrixAt(id, rec.baseMatrix);
+        dirty = true;
+      }
+    }
+    for (const wid of b.windowIds) {
+      const w = this.windows[wid];
+      if (w.hidden && (includeRoof || w.lp.y <= maxY)) {
+        w.hidden = false;
+        this.windowMesh.setMatrixAt(wid, w.baseMatrix);
+        winDirty = true;
+      }
+    }
+    for (const lid of b.lightIds) {
+      const l = this.lightRecs[lid];
+      if (!l.hidden) continue;
+      const ly = l.baseMatrix.elements[13];
+      const localY = ly - (b.worldBaseY ?? 0);
+      if (includeRoof || localY <= maxY) {
+        l.hidden = false;
+        this.lightMesh.setMatrixAt(lid, l.baseMatrix);
+        lightDirty = true;
+      }
+    }
+    if (includeRoof) this.setSignVisible(b, true);
+    if (dirty) this.blockMesh.instanceMatrix.needsUpdate = true;
+    if (winDirty) this.windowMesh.instanceMatrix.needsUpdate = true;
+    if (lightDirty) this.lightMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  reconSetFurniture(b, reveal) {
+    b.furnitureReveal = clamp(reveal, 0, 1);
+    setFurnitureState(this, b, b.furnitureReveal > 0.001, b.furnitureReveal);
+  }
+
+  reconFinish(b) {
+    b.underConstruction = false;
+    b.active = true;
+    b.collapsed = false;
+    b.removed = 0;
+    b.furnitureReveal = 1;
+    b._reconShown = null;
+    for (const id of b.blockIds) {
+      const rec = this.blocks[id];
+      rec.alive = true;
+      this.blockMesh.setMatrixAt(id, rec.baseMatrix);
+    }
+    for (const wid of b.windowIds) {
+      const w = this.windows[wid];
+      w.hidden = false;
+      this.windowMesh.setMatrixAt(wid, w.baseMatrix);
+    }
+    for (const lid of b.lightIds) {
+      const l = this.lightRecs[lid];
+      l.hidden = false;
+      this.lightMesh.setMatrixAt(lid, l.baseMatrix);
+    }
+    this.setSignVisible(b, true);
+    b.removed = 0;
+    this.blockMesh.instanceMatrix.needsUpdate = true;
+    this.windowMesh.instanceMatrix.needsUpdate = true;
+    this.lightMesh.instanceMatrix.needsUpdate = true;
+    this.invalidateInteriorCulling();
+    // Position is preserved exactly by baseMatrix; furniture returns to full.
+    setFurnitureState(this, b, true, 1);
+    this.updateInteriorCulling(this.camera ? this.camera.position : null);
+  }
+
+  reconReleaseBlock(b, id) {
+    // During staged reconstruction workers "clear" rubble by hiding stray
+    // debris blocks of this site (visual only; restoration still uses baseMatrix).
+    if (b.underConstruction) this.blockMesh.setMatrixAt(id, ZERO);
   }
 
   // Restore windows/lights that might have been hidden while iterating.

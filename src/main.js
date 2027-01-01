@@ -13,11 +13,15 @@ const $ = id => document.getElementById(id);
 // roll; the camera has no target/pivot and passes through walls (except the
 // ground). FOV stays fixed at WORLD.fov (65).
 const CAMERA = {
-  sensitivity: 0.003,
+  sensitivity: 0.0045,
   maxPitch: 89 * Math.PI / 180,
   speed: 12,
   floorOffset: 0.45,
 };
+
+// Joystick and pinch navigation are 30% faster than the original baseline.
+const JOYSTICK_BOOST = 1.3;
+const PINCH_FACTOR = 0.06 * 1.3;
 
 // Camera poses (position + yaw/pitch) for the quick-view buttons.
 const VIEWS = {
@@ -50,6 +54,7 @@ class CameraRig {
     this.yaw = 0;
     this.pitch = 0;
     this.speed = 1;
+    this.sensitivity = CAMERA.sensitivity;
     this.moving = 0;
     this.applyView('home');
   }
@@ -76,10 +81,12 @@ class CameraRig {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
-  // One finger rotates the camera itself (radians per pixel = 0.003).
+  // One finger rotates the camera itself (default radians per pixel = 0.0045,
+  // adjustable from the camera panel).
   rotateBy(dxPx, dyPx) {
-    this.yaw -= dxPx * CAMERA.sensitivity;
-    this.pitch = clamp(this.pitch - dyPx * CAMERA.sensitivity, -CAMERA.maxPitch, CAMERA.maxPitch);
+    const s = this.sensitivity ?? CAMERA.sensitivity;
+    this.yaw -= dxPx * s;
+    this.pitch = clamp(this.pitch - dyPx * s, -CAMERA.maxPitch, CAMERA.maxPitch);
   }
 
   // Pinch / wheel moves along the gaze direction (positive = forward).
@@ -110,7 +117,7 @@ class CameraRig {
       // forward = look direction (vertical included), right = camera right
       const fx = -sy * cp, fy = sp, fz = -cy * cp;
       const rx = cy, rz = -sy;
-      const step = CAMERA.speed * this.speed * amt * dt;
+      const step = CAMERA.speed * this.speed * JOYSTICK_BOOST * amt * dt;
       this.pos.x += (fx * my + rx * mx) * step;
       this.pos.y += fy * my * step;
       this.pos.z += (fz * my + rz * mx) * step;
@@ -221,7 +228,7 @@ function bindCanvasGestures(canvas, rig, gameplay) {
     } else if (pointers.size >= 2) {
       // Pinch moves forward (spread) / backward (pinch together).
       const d = pinchDist();
-      const delta = (d - pinchPrev) * 0.06;
+      const delta = (d - pinchPrev) * PINCH_FACTOR;
       pinchPrev = d;
       if (gameplay && gameplay.hero) gameplay.zoomBy(delta);
       else rig.dollyBy(delta);
@@ -374,15 +381,55 @@ async function boot() {
 
   // ---- toast/NPC card helpers
   let lastCardStatus = '';
+  let lastCardMoodKey = '';
+  function moodCausesHtml(mood) {
+    return (mood.reasons || []).map(r => {
+      const d = Number(r.delta) || 0;
+      const sign = d > 0 ? '+' : '';
+      return `<li><span>${r.label}</span><b class="${d < 0 ? 'down' : 'up'}">${sign}${d}</b></li>`;
+    }).join('');
+  }
+  function refreshNpcCardMood(npc, force = false) {
+    if (!npc) return;
+    const mood = crowd.getMoodInfo(npc);
+    if (!mood) return;
+    const key = `${mood.state}|${mood.value}|${(mood.reasons || []).map(r => r.label + r.delta).join(',')}`;
+    if (!force && key === lastCardMoodKey) return;
+    lastCardMoodKey = key;
+    const badge = $('npcMoodBadge');
+    const fill = $('npcMoodFill');
+    const value = $('npcMoodValue');
+    const causes = $('npcMoodCauses');
+    const track = npcCard.querySelector('.npc-mood-track');
+    if (badge) {
+      badge.textContent = `${mood.icon} ${mood.label} · ${mood.value}`;
+      badge.style.background = mood.color;
+      badge.style.color = contrastText(mood.color);
+      badge.title = `Humor ${mood.value}/100 — ${mood.label}`;
+    }
+    if (value) value.textContent = `${mood.value}/100`;
+    if (fill) {
+      fill.style.width = `${clamp(mood.value, 0, 100)}%`;
+      fill.style.background = mood.color;
+    }
+    if (track) {
+      track.setAttribute('aria-valuenow', String(mood.value));
+      track.setAttribute('aria-valuetext', `${mood.label}, ${mood.value} de 100`);
+    }
+    if (causes) causes.innerHTML = moodCausesHtml(mood);
+  }
   function showNpcCard(npc) {
     if (!npc) {
       npcCard.hidden = true;
       lastCardStatus = '';
+      lastCardMoodKey = '';
       return;
     }
     const info = crowd.getInfo(npc);
     const controlled = !!npc.controlled;
+    const mood = info.mood;
     lastCardStatus = info.status;
+    lastCardMoodKey = '';
     npcCard.hidden = false;
     npcCard.innerHTML = `
       <div class="npc-head">
@@ -393,17 +440,29 @@ async function boot() {
       <div class="npc-badges">
         <span class="npc-badge job" style="background:${info.jobColor};color:${contrastText(info.jobColor)}">${info.jobIcon} ${info.job}</span>
         <span class="npc-badge">${info.shift}</span>
+        <span class="npc-badge mood" id="npcMoodBadge" style="background:${mood.color};color:${contrastText(mood.color)}">${mood.icon} ${mood.label} · ${mood.value}</span>
       </div>
       <dl class="npc-rows">
         <div><dt>Moradia</dt><dd>${info.home}</dd></div>
         <div><dt>Trabalho</dt><dd>${info.work}</dd></div>
         <div><dt>Status</dt><dd id="npcStatus">${info.status}</dd></div>
       </dl>
+      <div class="npc-mood" id="npcMood">
+        <div class="npc-mood-head">
+          <span>Humor</span>
+          <b id="npcMoodValue">${mood.value}/100</b>
+        </div>
+        <div class="npc-mood-track" role="progressbar" aria-label="Humor" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${mood.value}">
+          <i id="npcMoodFill" style="width:${clamp(mood.value, 0, 100)}%;background:${mood.color}"></i>
+        </div>
+        <ul class="npc-mood-causes" id="npcMoodCauses">${moodCausesHtml(mood)}</ul>
+      </div>
       <p class="npc-routine"><b>Rotina</b>${info.routine}</p>
       <div class="npc-actions">
         <button type="button" class="primary" data-act="control" ${controlled ? 'disabled' : ''}>${controlled ? 'Sob seu controle' : '✦ Controlar civil'}</button>
         <button type="button" data-act="mark" ${npc.mode === 'home' ? 'disabled' : ''}>◎ Marcar</button>
       </div>`;
+    refreshNpcCardMood(npc, true);
   }
 
   npcCard.addEventListener('click', e => {
@@ -755,6 +814,18 @@ async function boot() {
   const refreshSpeedOut = () => { moveSpeedOut.textContent = Number(moveSpeed.value).toFixed(1).replace('.', ',') + '×'; };
   moveSpeed.addEventListener('input', () => { rig.speed = Number(moveSpeed.value); refreshSpeedOut(); });
   refreshSpeedOut();
+  const camSens = $('camSens'), camSensOut = $('camSensOut');
+  const refreshSensOut = () => { camSensOut.textContent = Number(camSens.value).toFixed(4).replace('.', ','); };
+  const applySensitivity = () => {
+    const v = Number(camSens.value) || CAMERA.sensitivity;
+    CAMERA.sensitivity = v;
+    rig.sensitivity = v;
+    gameplay.sensitivity = v;
+    refreshSensOut();
+  };
+  camSens.value = String(CAMERA.sensitivity);
+  applySensitivity();
+  camSens.addEventListener('input', applySensitivity);
 
   $('homeBtn').addEventListener('click', () => {
     if (gameplay.hero) { gameplay.exitHero(false); gameplay.clearSelection(); }
@@ -879,14 +950,16 @@ async function boot() {
     elapsed += dt;
 
     // time of day
+    let gameHoursDelta = 0;
     if (state.speedMult > 0) {
-      state.hour += dt * state.speedMult * WORLD.timeScale / 60;
+      gameHoursDelta = dt * state.speedMult * WORLD.timeScale / 60;
+      state.hour += gameHoursDelta;
       if (state.hour >= 24) state.hour -= 24;
     }
 
     if (gameplay.hero) rig.moving = 0;
     else rig.update(dt, joy, keys);
-    gameplay.update(dt, elapsed, state.hour, joy, keys);
+    gameplay.update(dt, elapsed, state.hour, joy, keys, gameHoursDelta);
 
     // Camera shake is added after whichever camera controller ran this frame;
     // the pose is recomputed on the next frame so it never drifts.
@@ -948,14 +1021,17 @@ async function boot() {
           const el = $('npcStatus');
           if (el) el.textContent = st;
         }
+        refreshNpcCardMood(sel);
       }
     }
   }
 
   // Expose for debugging and automated checks.
+  // Preserve the immediate reconstruction entry point on the city object.
+  city.rebuildAll = () => gameplay.rebuildAll();
   window.TOKYO = {
     THREE, renderer, scene, camera, rig, city, sky, state, joy, setSpeed, renderMenu, VIEWS, CAMERA,
-    fx, crowd, gameplay, showToast,
+    fx, crowd, gameplay, recon: gameplay.recon, reconstruction: gameplay.recon, showToast,
     get elapsed() { return elapsed; },
   };
   requestAnimationFrame(frame);
