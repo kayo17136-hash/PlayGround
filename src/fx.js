@@ -10,26 +10,51 @@ const _c = new THREE.Color();
 const _c2 = new THREE.Color();
 
 function makeSmokeTexture() {
-  const c = makeCanvas(128, 128);
+  const S = 256;
+  const c = makeCanvas(S, S);
   const g = c.getContext('2d');
-  g.clearRect(0, 0, 128, 128);
-  // Soft irregular puff: several overlapping radial blobs so the sprite reads
-  // as volumetric smoke instead of a hard circular dot.
-  const blobs = [
-    [64, 64, 58, 0.62], [46, 52, 34, 0.3], [82, 48, 30, 0.26],
-    [58, 86, 30, 0.24], [88, 78, 24, 0.2], [34, 76, 22, 0.18],
+  g.clearRect(0, 0, S, S);
+  // Soft billowing cloud drawn from layered radial gradients on a canvas.
+  // No geometry (cube/sphere) is ever created for smoke.
+  const lobes = [
+    [128, 132, 108, 0.72], [86, 106, 66, 0.42], [172, 102, 64, 0.4],
+    [96, 178, 60, 0.34], [172, 170, 58, 0.32], [58, 142, 44, 0.24],
+    [200, 138, 46, 0.24], [132, 66, 50, 0.28], [150, 198, 40, 0.2],
   ];
-  for (const [x, y, r, a] of blobs) {
-    const grd = g.createRadialGradient(x, y, 2, x, y, r);
+  for (const [x, y, r, a] of lobes) {
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
     grd.addColorStop(0, `rgba(255,255,255,${a})`);
-    grd.addColorStop(0.55, `rgba(255,255,255,${a * 0.45})`);
+    grd.addColorStop(0.34, `rgba(255,255,255,${a * 0.8})`);
+    grd.addColorStop(0.68, `rgba(255,255,255,${a * 0.32})`);
     grd.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = grd;
     g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
+  // Fine density wisps break up the silhouette and add internal variation.
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * TAU + (i % 5) * 0.27;
+    const dist = 18 + ((i * 37) % 78);
+    const x = 128 + Math.cos(a) * dist;
+    const y = 128 + Math.sin(a) * dist * 0.86;
+    const rr = 14 + ((i * 13) % 26);
+    const grd = g.createRadialGradient(x, y, 0, x, y, rr);
+    grd.addColorStop(0, 'rgba(255,255,255,0.16)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd;
+    g.beginPath(); g.arc(x, y, rr, 0, TAU); g.fill();
+  }
+  // Guarantee fully transparent edges so sprites never show a square border.
+  g.globalCompositeOperation = 'destination-in';
+  const edge = g.createRadialGradient(S / 2, S / 2, S * 0.28, S / 2, S / 2, S * 0.5);
+  edge.addColorStop(0, 'rgba(0,0,0,1)');
+  edge.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = edge;
+  g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'source-over';
   const t = new THREE.CanvasTexture(c);
   t.minFilter = THREE.LinearFilter;
   t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
   return t;
 }
 
@@ -88,7 +113,9 @@ export class FX {
     this._initDust();
     this._initBolts();
     this._initHazard();
+    this.smokeTex = makeSmokeTexture();
     this._initSmokeSprites();
+    this._initSmokeBurst();
     this._initFlashes();
     this._initShockwaves();
     this._initFakeLights();
@@ -183,8 +210,24 @@ export class FX {
     this.sparkPoints.frustumCulled = false;
     this.sparkPoints.renderOrder = 5;
     this.scene.add(this.sparkPoints);
+    // Pooled glowing trails for sparks: two additive line segments per spark.
+    this._sparkTrailSegs = 2;
+    const tVerts = this.sparkMax * this._sparkTrailSegs * 2;
+    const tPos = new Float32Array(tVerts * 3), tCol = new Float32Array(tVerts * 3);
+    for (let i = 0; i < tVerts; i++) tPos[i * 3 + 1] = -999;
+    const tGeo = new THREE.BufferGeometry();
+    tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3).setUsage(THREE.DynamicDrawUsage));
+    tGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3).setUsage(THREE.DynamicDrawUsage));
+    const tMat = new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false,
+    });
+    this.sparkTrailLines = new THREE.LineSegments(tGeo, tMat);
+    this.sparkTrailLines.frustumCulled = false;
+    this.sparkTrailLines.renderOrder = 5;
+    this.scene.add(this.sparkTrailLines);
     this.sparks = [];
-    for (let i = 0; i < this.sparkMax; i++) this.sparks.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), max: 1, life: 0, color: new THREE.Color(), drag: 1.6, grav: 8, size: 1 });
+    for (let i = 0; i < this.sparkMax; i++) this.sparks.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), max: 1, life: 0, color: new THREE.Color(), drag: 1.6, grav: 8, size: 1, trail: 0.065 });
     this._sparkCursor = 0;
   }
 
@@ -202,6 +245,7 @@ export class FX {
       s.vel.set(Math.cos(a) * Math.cos(el) * sp, Math.sin(el) * sp + up, Math.sin(a) * Math.cos(el) * sp);
       s.color.copy(_c2.set(opts.color2 || color)).lerp(c, Math.random());
       s.grav = grav; s.drag = drag; s.size = 1;
+      s.trail = opts.trail ?? 0.065;
     }
   }
 
@@ -377,7 +421,7 @@ export class FX {
     geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uMap: { value: makeSmokeTexture() } },
+      uniforms: { uMap: { value: this.smokeTex } },
       vertexShader: `
         attribute float aSize;
         attribute float aAlpha;
@@ -479,6 +523,141 @@ export class FX {
         up: 1.4 + t * 1.8, rise: 1.4, size0: 1.6 + t * 1.2, size1: 4.5 + t * 2.5,
         alpha: 0.62 * (1 - t * 0.35), color, color2: opts.color2 ?? 0x3c3835,
         speed: 0.7, turb: 0.5, radius: 0.8,
+      });
+    }
+  }
+
+  // --------------------------------------------- dedicated 60-sprite blast smoke
+  // Impact smoke burst contract: exactly 60 soft canvas-textured sprites with
+  // varied size and rotation that grow, rise, darken and fade over 4 seconds.
+  _initSmokeBurst() {
+    this.smokeBurstMax = 60;
+    const N = this.smokeBurstMax;
+    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+    const size = new Float32Array(N), alpha = new Float32Array(N);
+    const rot = new Float32Array(N);
+    for (let i = 0; i < N; i++) { pos[i * 3 + 1] = -999; alpha[i] = 0; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aRot', new THREE.BufferAttribute(rot, 1).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uMap: { value: this.smokeTex } },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        attribute float aRot;
+        attribute vec3 aColor;
+        varying vec3 vColor;
+        varying float vAlpha;
+        varying float vRot;
+        void main() {
+          vColor = aColor;
+          vAlpha = aAlpha;
+          vRot = aRot;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(aSize * (360.0 / max(0.4, -mv.z)), 1.0, 300.0);
+        }`,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        varying float vAlpha;
+        varying float vRot;
+        void main() {
+          vec2 p = gl_PointCoord - 0.5;
+          float s = sin(vRot), c = cos(vRot);
+          vec2 uv = vec2(p.x * c - p.y * s, p.x * s + p.y * c) + 0.5;
+          vec4 t = texture2D(uMap, clamp(uv, 0.0, 1.0));
+          float a = t.a * vAlpha;
+          if (a < 0.006) discard;
+          gl_FragColor = vec4(vColor, a);
+        }`,
+      transparent: true, depthWrite: false, depthTest: true,
+    });
+    this.smokeBurstPoints = new THREE.Points(geo, mat);
+    this.smokeBurstPoints.frustumCulled = false;
+    this.smokeBurstPoints.renderOrder = 3;
+    this.scene.add(this.smokeBurstPoints);
+    this.smokeBurstSprites = [];
+    for (let i = 0; i < N; i++) {
+      this.smokeBurstSprites.push({
+        active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, max: 4,
+        size0: 0.7, size1: 4.5, rot: 0, rotVel: 0, color0: new THREE.Color(), color1: new THREE.Color(),
+        alpha: 0.55, drag: 0.9, rise: 1.2, turb: 0.4, phase: 0,
+      });
+    }
+    this._smokeBurstActive = 0;
+    this._smokeBurstWereActive = false;
+  }
+
+  smokeBurst(x, y, z, opts = {}) {
+    const N = this.smokeBurstMax;
+    const geo = this.smokeBurstPoints.geometry;
+    const pos = geo.attributes.position.array;
+    const col = geo.attributes.aColor.array;
+    const size = geo.attributes.aSize.array;
+    const alpha = geo.attributes.aAlpha.array;
+    const rot = geo.attributes.aRot.array;
+    const radius = opts.radius ?? 2.4;
+    const vertical = opts.height ?? 1.6;
+    const scale = opts.scale ?? 1;
+    const duration = opts.duration ?? 4;
+    const speed = opts.speed ?? 1.9;
+    const rise = opts.rise ?? 1.15;
+    const base0 = _c.set(opts.color ?? 0x90877b).clone();
+    const base1 = _c2.set(opts.color2 ?? 0x242220).clone();
+    const prevActive = this._smokeBurstActive;
+    if (prevActive) this.activeParticles = Math.max(0, this.activeParticles - prevActive);
+    this._smokeBurstActive = N;
+    // Reserve the burst sprites within the particle bookkeeping.
+    this.activeParticles += N;
+    for (let i = 0; i < N; i++) {
+      const s = this.smokeBurstSprites[i];
+      const a = (i * 2.399963229728653) + (Math.random() - 0.5) * 0.7;
+      const r = radius * (0.12 + 0.88 * Math.sqrt(Math.random()));
+      const py = y + Math.random() * vertical;
+      s.active = true;
+      s.life = 0;
+      s.max = duration;
+      s.pos.set(x + Math.cos(a) * r, py, z + Math.sin(a) * r);
+      const out = speed * (0.35 + Math.random() * 0.95);
+      s.vel.set(Math.cos(a) * out, rise * (0.55 + Math.random() * 0.85), Math.sin(a) * out);
+      s.size0 = (opts.size0 ?? 0.72) * scale * (0.6 + Math.random() * 0.85);
+      s.size1 = (opts.size1 ?? 4.7) * scale * (0.58 + Math.random() * 0.9);
+      s.rot = Math.random() * TAU;
+      s.rotVel = (Math.random() - 0.5) * 1.05;
+      s.alpha = (opts.alpha ?? 0.56) * (0.68 + Math.random() * 0.45);
+      s.color0.copy(base0).multiplyScalar(0.86 + Math.random() * 0.28);
+      s.color1.copy(base1).multiplyScalar(0.82 + Math.random() * 0.3);
+      s.drag = opts.drag ?? 0.9;
+      s.rise = rise;
+      s.turb = 0.28 + Math.random() * 0.5;
+      s.phase = Math.random() * TAU;
+      pos[i * 3] = s.pos.x; pos[i * 3 + 1] = s.pos.y; pos[i * 3 + 2] = s.pos.z;
+      col[i * 3] = s.color0.r; col[i * 3 + 1] = s.color0.g; col[i * 3 + 2] = s.color0.b;
+      size[i] = s.size0;
+      alpha[i] = 0.01;
+      rot[i] = s.rot;
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.aColor.needsUpdate = true;
+    geo.attributes.aSize.needsUpdate = true;
+    geo.attributes.aAlpha.needsUpdate = true;
+    geo.attributes.aRot.needsUpdate = true;
+    return this.smokeBurstSprites;
+  }
+
+  tremor(x, y, z, opts = {}) {
+    const amp = opts.amp ?? 0.45;
+    const dur = opts.dur ?? 0.5;
+    this.shake(amp, dur);
+    if (opts.ring) {
+      this.spawnRing(x, y, z, {
+        r0: opts.r0 ?? 0.8, r1: opts.ring, dur: opts.ringDur ?? 0.7,
+        color: opts.color ?? 0xffffff, delay: opts.delay ?? 0.04, width: 0.8,
       });
     }
   }
@@ -796,9 +975,28 @@ export class FX {
     clearPoints(this.sparkPoints);
     clearPoints(this.dustPoints);
     clearPoints(this.hazardPoints);
+    {
+      const tp = this.sparkTrailLines.geometry.attributes;
+      for (let i = 0; i < tp.position.count; i++) {
+        tp.position.array[i * 3 + 1] = -999;
+        tp.color.array[i * 3] = 0; tp.color.array[i * 3 + 1] = 0; tp.color.array[i * 3 + 2] = 0;
+      }
+      tp.position.needsUpdate = true; tp.color.needsUpdate = true;
+    }
     this._sparksWereActive = false;
     this._dustWereActive = false;
     this._hazWereActive = false;
+    for (const sm of this.smokeBurstSprites) sm.active = false;
+    {
+      const ba = this.smokeBurstPoints.geometry.attributes;
+      for (let i = 0; i < this.smokeBurstSprites.length; i++) {
+        ba.position.array[i * 3 + 1] = -999;
+        ba.aAlpha.array[i] = 0;
+      }
+      ba.position.needsUpdate = true; ba.aAlpha.needsUpdate = true;
+    }
+    this._smokeBurstActive = 0;
+    this._smokeBurstWereActive = false;
     if (this.smokePoints) {
       const a = this.smokePoints.geometry.attributes;
       for (let i = 0; i < this.smokeSprites.length; i++) { a.position.array[i * 3 + 1] = -999; a.aAlpha.array[i] = 0; }
@@ -853,15 +1051,33 @@ export class FX {
       this.ringMesh.instanceMatrix.needsUpdate = true;
       if (this.ringMesh.instanceColor) this.ringMesh.instanceColor.needsUpdate = true;
     }
-    // sparks
+    // sparks + glowing trail segments
     const sp = this.sparkPoints.geometry.attributes;
+    const tp = this.sparkTrailLines.geometry.attributes;
     let anySpark = false;
+    const trailWas = this._sparksWereActive;
     for (let i = 0; i < this.sparks.length; i++) {
       const s = this.sparks[i];
-      if (!s.active) continue;
+      const tb = i * 12; // 4 vertices * 3 components
+      if (!s.active) {
+        if (trailWas) {
+          for (let v = 0; v < 4; v++) {
+            tp.position.array[tb + v * 3 + 1] = -999;
+            tp.color.array[tb + v * 3] = 0; tp.color.array[tb + v * 3 + 1] = 0; tp.color.array[tb + v * 3 + 2] = 0;
+          }
+        }
+        continue;
+      }
       anySpark = true;
       s.life += dt;
-      if (s.life >= s.max) { s.active = false; sp.position.array[i * 3 + 1] = -999; continue; }
+      if (s.life >= s.max) {
+        s.active = false; sp.position.array[i * 3 + 1] = -999;
+        for (let v = 0; v < 4; v++) {
+          tp.position.array[tb + v * 3 + 1] = -999;
+          tp.color.array[tb + v * 3] = 0; tp.color.array[tb + v * 3 + 1] = 0; tp.color.array[tb + v * 3 + 2] = 0;
+        }
+        continue;
+      }
       s.vel.y -= s.grav * dt;
       s.vel.multiplyScalar(Math.exp(-s.drag * dt));
       s.pos.addScaledVector(s.vel, dt);
@@ -870,9 +1086,27 @@ export class FX {
       const f = 1 - s.life / s.max;
       _c.copy(s.color).multiplyScalar(f * 1.4);
       sp.color.array[i * 3] = _c.r; sp.color.array[i * 3 + 1] = _c.g; sp.color.array[i * 3 + 2] = _c.b;
+      // Trail: head -> mid -> tail along the velocity vector.
+      const spd = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+      const tl = Math.min(2.8, Math.max(0.24, spd * s.trail));
+      const inv = spd > 0.001 ? tl / spd : 0;
+      const dx = s.vel.x * inv, dy = s.vel.y * inv, dz = s.vel.z * inv;
+      const mx = s.pos.x - dx * 0.5, my = s.pos.y - dy * 0.5, mz = s.pos.z - dz * 0.5;
+      const tx = s.pos.x - dx, ty = s.pos.y - dy, tz = s.pos.z - dz;
+      tp.position.array[tb] = s.pos.x; tp.position.array[tb + 1] = s.pos.y; tp.position.array[tb + 2] = s.pos.z;
+      tp.position.array[tb + 3] = mx; tp.position.array[tb + 4] = my; tp.position.array[tb + 5] = mz;
+      tp.position.array[tb + 6] = mx; tp.position.array[tb + 7] = my; tp.position.array[tb + 8] = mz;
+      tp.position.array[tb + 9] = tx; tp.position.array[tb + 10] = ty; tp.position.array[tb + 11] = tz;
+      const br = f * 1.65, md = f * 0.85, tl0 = f * 0.14;
+      const sr = s.color.r, sg = s.color.g, sb = s.color.b;
+      tp.color.array[tb] = sr * br; tp.color.array[tb + 1] = sg * br; tp.color.array[tb + 2] = sb * br;
+      tp.color.array[tb + 3] = sr * md; tp.color.array[tb + 4] = sg * md; tp.color.array[tb + 5] = sb * md;
+      tp.color.array[tb + 6] = sr * md; tp.color.array[tb + 7] = sg * md; tp.color.array[tb + 8] = sb * md;
+      tp.color.array[tb + 9] = sr * tl0; tp.color.array[tb + 10] = sg * tl0; tp.color.array[tb + 11] = sb * tl0;
     }
-    if (anySpark || this._sparksWereActive) {
+    if (anySpark || trailWas) {
       sp.position.needsUpdate = true; sp.color.needsUpdate = true;
+      tp.position.needsUpdate = true; tp.color.needsUpdate = true;
     }
     this._sparksWereActive = anySpark;
     // dust
@@ -955,6 +1189,69 @@ export class FX {
         sa.aSize.needsUpdate = true; sa.aAlpha.needsUpdate = true;
       }
       this._smokeWereActive = anySmoke;
+    }
+    // 60-sprite blast smoke: grows, rises, darkens and fades over 4 seconds
+    {
+      const ba = this.smokeBurstPoints.geometry.attributes;
+      let anyBurst = false;
+      let activeBurst = 0;
+      const wasActive = this._smokeBurstWereActive;
+      for (let i = 0; i < this.smokeBurstSprites.length; i++) {
+        const sm = this.smokeBurstSprites[i];
+        if (!sm.active) {
+          if (wasActive) {
+            ba.position.array[i * 3 + 1] = -999;
+            ba.aAlpha.array[i] = 0;
+          }
+          continue;
+        }
+        anyBurst = true;
+        activeBurst++;
+        sm.life += dt;
+        if (sm.life >= sm.max) {
+          sm.active = false;
+          anyBurst = anyBurst || activeBurst > 0;
+          ba.position.array[i * 3 + 1] = -999;
+          ba.aAlpha.array[i] = 0;
+          ba.aColor.array[i * 3] = 0; ba.aColor.array[i * 3 + 1] = 0; ba.aColor.array[i * 3 + 2] = 0;
+          continue;
+        }
+        const t = sm.life / sm.max;
+        // Buoyancy approaches a terminal rise speed so the cloud climbs a few
+        // storeys over 4s instead of accelerating without bound.
+        const terminal = sm.rise * 1.35;
+        sm.vel.y += (terminal - sm.vel.y) * (1 - Math.exp(-1.5 * dt));
+        const dragK = Math.exp(-sm.drag * dt);
+        sm.vel.x *= dragK; sm.vel.z *= dragK;
+        sm.pos.x += (sm.vel.x + Math.sin(sm.life * 1.55 + sm.phase) * sm.turb) * dt;
+        sm.pos.y += sm.vel.y * dt;
+        sm.pos.z += (sm.vel.z + Math.cos(sm.life * 1.25 + sm.phase * 1.7) * sm.turb) * dt;
+        sm.rot += sm.rotVel * dt;
+        const grow = 1 - Math.pow(1 - t, 2.25);
+        const size = sm.size0 + (sm.size1 - sm.size0) * grow;
+        const darken = 1 - Math.pow(1 - t, 1.55);
+        _c.copy(sm.color0).lerp(sm.color1, darken);
+        const fadeIn = Math.min(1, t * 12);
+        const fadeOut = Math.pow(1 - t, 1.15);
+        ba.position.array[i * 3] = sm.pos.x;
+        ba.position.array[i * 3 + 1] = sm.pos.y;
+        ba.position.array[i * 3 + 2] = sm.pos.z;
+        ba.aColor.array[i * 3] = _c.r;
+        ba.aColor.array[i * 3 + 1] = _c.g;
+        ba.aColor.array[i * 3 + 2] = _c.b;
+        ba.aSize.array[i] = size;
+        ba.aAlpha.array[i] = sm.alpha * fadeIn * fadeOut;
+        ba.aRot.array[i] = sm.rot;
+      }
+      this._smokeBurstActive = activeBurst;
+      if (anyBurst || wasActive) {
+        ba.position.needsUpdate = true;
+        ba.aColor.needsUpdate = true;
+        ba.aSize.needsUpdate = true;
+        ba.aAlpha.needsUpdate = true;
+        ba.aRot.needsUpdate = true;
+      }
+      this._smokeBurstWereActive = anyBurst;
     }
     // shockwaves (expanding additive shells)
     for (const sw of this.shockwaves) {
@@ -1099,6 +1396,7 @@ export class FX {
     for (const a of this.dust) if (a.active) activeCount++;
     for (const a of this.hazards) if (a.active) activeCount++;
     for (const a of this.smokeSprites) if (a.active) activeCount++;
+    for (const a of this.smokeBurstSprites) if (a.active) activeCount++;
     this.activeParticles = activeCount;
     this.particleCap = this.currentParticleCap();
     // camera shake decay

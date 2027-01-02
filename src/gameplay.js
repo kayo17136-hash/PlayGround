@@ -70,6 +70,13 @@ export class Gameplay {
     this._initHeroShadow();
     // Staged reconstruction (independent from the instant rebuild tool).
     this.recon = new Reconstruction(this);
+    // Settled rubble kicks up a small puff of concrete dust.
+    this.city.onDebrisLand = (x, y, z, size) => {
+      if (!this.fx.canEmit()) return;
+      this.fx.dustPuff(x, y, z, 2, {
+        radius: 0.7 * size, life: 0.65, speed: 1.7, up: 0.8, color: 0xcbc2b3,
+      });
+    };
   }
 
   toast(msg) {
@@ -763,8 +770,9 @@ export class Gameplay {
         this._spawnSlash(h.x + fx * 1.0, cy, h.z + fz * 1.0, h.yaw, 0xffb454, 1.15);
         this.crowd.coneBlast(h.x, h.z, h.yaw, 6.4, 1.0, { strength: 19, up: 10, recover: 4.6 });
         this.city.damageArea(h.x + fx * 3.4, cy, h.z + fz * 3.4, 4.2, 1.0);
+        this.fx.spawnFlash(h.x + fx * 2.9, cy, h.z + fz * 2.9, 0xffd08a, 5.2, 0.26);
         this.fx.spawnRing(h.x + fx * 2.8, h.y + 0.18, h.z + fz * 2.8, { r0: 0.5, r1: 4.6, dur: 0.45, color: 0xffb454 });
-        this.fx.burst(h.x + fx * 3, cy, h.z + fz * 3, 0xffb454, 16, 11, { up: 4, life: 0.45 });
+        this.fx.burst(h.x + fx * 3, cy, h.z + fz * 3, 0xffb454, 16, 11, { up: 4, life: 0.45, trail: 0.07 });
         this.fx.dustPuff(h.x + fx * 3, h.y + 0.2, h.z + fz * 3, 8, { radius: 2.4, life: 1.1, speed: 4, up: 2 });
         this.fx.spawnFakeLight(h.x + fx * 3, cy, h.z + fz * 3, 0xffb454, { dur: 0.45, intensity: 12, radius: 20, glows: 2 });
         this.fx.spawnShockwave(h.x + fx * 2.8, h.y + 0.8, h.z + fz * 2.8, 5.2, { dur: 0.42, color: 0xffb454, opacity: 0.32, squash: 0.6 });
@@ -781,15 +789,19 @@ export class Gameplay {
         for (let k = 0; k < 3; k++) {
           this.fx.spawnRing(h.x, h.y + 0.18, h.z, { r0: 0.6, r1: 11.5, dur: 0.65, color: k === 1 ? 0xffd27a : 0xffb454, delay: k * 0.08 });
         }
-        this.fx.dustPuff(h.x, h.y + 0.2, h.z, 18, { radius: 4.5, life: 1.8, speed: 6, up: 3 });
-        this.fx.burst(h.x, h.y + 0.4, h.z, 0xffb454, 16, 13, { up: 5, life: 0.5 });
+        this.fx.smokeBurst(h.x, h.y + 0.15, h.z, {
+          radius: 4.4, height: 2.2, scale: 1.18, color: 0x948a7d, color2: 0x242220,
+          size0: 0.85, size1: 5.3, alpha: 0.6, duration: 4, rise: 1.25, speed: 2.2,
+        });
         this.fx.spawnFlash(h.x, h.y + 1.5, h.z, 0xffc878, 8, 0.3);
         this.fx.spawnFakeLight(h.x, h.y + 2.2, h.z, 0xffb454, { dur: 0.8, intensity: 20, radius: 34, glows: 3 });
         this.fx.spawnShockwave(h.x, h.y + 1.4, h.z, 14, { dur: 0.75, color: 0xffb454, opacity: 0.4, squash: 0.55 });
         this.fx.spawnGroundMark(h.x, h.y, h.z, 10.5, { life: 18, color: 0xffd6a8, scale: 1.05 });
-        this.fx.smokeColumn(h.x, h.y + 0.2, h.z, { height: 10, puffs: 9, color: 0x6b625a, color2: 0x403a35, life: 3.4 });
+        this.fx.burst(h.x, h.y + 0.4, h.z, 0xffb454, 16, 13, { up: 5, life: 0.5, trail: 0.07 });
         this.fx.fire(h.x, h.y + 0.3, h.z, 12, { spread: 4.2, speed: 2.8, life: 1.0, up: 4.5, colors: [0xffe08a, 0xffb454, 0xff7a2a] });
-        this.fx.shake(0.9, 0.7);
+        this.fx.dustPuff(h.x, h.y + 0.2, h.z, 18, { radius: 4.5, life: 1.8, speed: 6, up: 3 });
+        this.fx.smokeColumn(h.x, h.y + 0.2, h.z, { height: 10, puffs: 3, color: 0x6b625a, color2: 0x403a35, life: 3.4 });
+        this.fx.tremor(h.x, h.y + 0.1, h.z, { amp: 0.9, dur: 0.7, ring: 10.5, r0: 1.5, ringDur: 0.95, color: 0xffb454, delay: 0.1 });
       }
     }
     return true;
@@ -850,26 +862,50 @@ export class Gameplay {
     const gy = this.city.heightAt(x, z) + 0.16;
     const nr = opts.npcRadius ?? 8.5;
     const br = opts.blockRadius ?? 5.9;
+    const col = opts.color ?? 0xffb25e;
+    const smokeScale = clamp(br / 6.2, 0.72, 1.55);
     this.city.damageArea(x, Math.max(y, gy + 0.6), z, br, opts.power ?? 0.96, { collapseAt: opts.collapseAt ?? 0.27 });
     this.crowd.radialBlast(x, z, nr, { strength: opts.strength ?? 12.5, up: opts.up ?? 6, recover: 4.6 });
-    const col = opts.color ?? 0xffb25e;
-    this.fx.beginEvent(opts.event ?? 'explosion', 2.2 + (opts.shakeDur ?? 0.5));
-    this.fx.spawnRing(x, gy, z, { r0: 0.5, r1: nr, dur: 0.55, color: col });
-    this.fx.spawnRing(x, gy, z, { r0: 0.3, r1: nr * 0.7, dur: 0.7, color: 0xffffff, delay: 0.06 });
-    this.fx.spawnShockwave(x, gy + 0.5, z, nr * (opts.shockScale ?? 1), { dur: 0.52, color: col, opacity: 0.32, squash: 0.58 });
-    this.fx.spawnGroundMark(x, gy, z, br * (opts.markScale ?? 1.05), { life: 16, color: opts.markColor ?? 0xffffff });
-    this.fx.spawnFakeLight(x, gy + 1.4, z, col, { dur: 0.65, intensity: 16, radius: nr * 3.2, glows: 3 });
-    this.fx.burst(x, y + 0.5, z, col, opts.sparks ?? 26, opts.sparkSpeed ?? 14, { up: 4, life: 0.7, color2: 0xff5a2a });
-    this.fx.dustPuff(x, gy, z, 12, { radius: br * 0.9, life: 1.8, speed: 4.2, up: 2.4 });
-    this.fx.smokeColumn(x, gy, z, {
-      height: opts.smokeHeight ?? br * 1.5, puffs: opts.smokePuffs ?? 7,
-      color: opts.smokeColor ?? 0x5b5450, life: opts.smokeLife ?? 3.2,
+    this.fx.beginEvent(opts.event ?? 'explosion', opts.eventDuration ?? 4.3);
+    // Reserve the exact 60-sprite soft smoke burst first so it always fits the
+    // particle budget; everything else draws from the remaining cap (<=120).
+    this.fx.smokeBurst(x, gy, z, {
+      radius: br * 0.72, height: 1.8, scale: smokeScale,
+      color: opts.smokeStart ?? 0x93897d, color2: opts.smokeEnd ?? 0x242220,
+      size0: 0.72, size1: 4.7, alpha: 0.58, duration: 4, rise: 1.15, speed: 1.85,
     });
-    this.fx.fire(x, gy + 0.5, z, opts.fireCount ?? 7, {
-      spread: br * 0.34, speed: 2.0, life: 0.85, up: 3.8,
+    // 1. Flash + short-lived light bloom
+    this.fx.spawnFlash(x, Math.max(y, gy + 0.8), z, opts.flashColor ?? 0xfff0cf, br * (opts.flashScale ?? 1.55), 0.3);
+    this.fx.spawnFakeLight(x, gy + 1.4, z, col, { dur: 0.65, intensity: opts.lightIntensity ?? 18, radius: nr * 3.2, glows: 3 });
+    // 2. Fire core
+    this.fx.fire(x, gy + 0.5, z, opts.fireCount ?? 9, {
+      spread: br * 0.34, speed: 2.2, life: 0.95, up: 4.0,
       colors: opts.fireColors ?? [0xffe08a, 0xff9a3d, 0xff5a2a],
     });
-    this.fx.shake(opts.shake ?? 0.55, opts.shakeDur ?? 0.5);
+    // 3. Spark trails
+    this.fx.burst(x, y + 0.5, z, col, opts.sparks ?? 26, opts.sparkSpeed ?? 14, {
+      up: 4, life: 0.75, color2: 0xff5a2a, trail: 0.075,
+    });
+    // 4. Ground shockwave rings + additive shell
+    this.fx.spawnRing(x, gy + 0.04, z, { r0: 0.5, r1: nr, dur: 0.58, color: col, width: 1.15 });
+    this.fx.spawnRing(x, gy + 0.04, z, { r0: 0.3, r1: nr * 0.72, dur: 0.72, color: 0xffffff, delay: 0.06, width: 0.8 });
+    this.fx.spawnShockwave(x, gy + 0.5, z, nr * (opts.shockScale ?? 1), { dur: 0.52, color: col, opacity: 0.34, squash: 0.5 });
+    this.fx.spawnGroundMark(x, gy, z, br * (opts.markScale ?? 1.05), { life: 16, color: opts.markColor ?? 0xffffff });
+    this._spawnImpactCracks(x, z, opts.cracks ?? 4, br * 0.35, br * 0.95);
+    // 5. Low rolling dust
+    this.fx.dustPuff(x, gy, z, opts.dustCount ?? 12, {
+      radius: br * 0.9, life: 1.9, speed: 4.4, up: 2.1, color: opts.dustColor ?? 0xd2c7b8,
+    });
+    // Optional denser rising column using the regular pooled smoke.
+    this.fx.smokeColumn(x, gy, z, {
+      height: opts.smokeHeight ?? br * 1.5, puffs: opts.smokePuffs ?? 5,
+      color: opts.smokeColor ?? 0x655e58, life: opts.smokeLife ?? 3.2,
+    });
+    // 6. Tremor
+    this.fx.tremor(x, gy, z, {
+      amp: opts.shake ?? 0.62, dur: opts.shakeDur ?? 0.55,
+      ring: nr * 0.9, r0: 1.2, ringDur: 0.85, color: col, delay: 0.08,
+    });
   }
 
   // ------------------------------------------------------------ terrain drag

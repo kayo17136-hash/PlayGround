@@ -10,6 +10,7 @@ const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _m = new THREE.Matrix4();
 const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _s = new THREE.Vector3();
 const _c = new THREE.Color();
 const _e = new THREE.Euler();
 
@@ -62,6 +63,7 @@ export class City {
     this.debrisActive = 0;
     this.onCollapse = null;
     this.onExplosion = null;
+    this.onDebrisLand = null;
     this.stats = { blocks: 0, windows: 0, buildings: 0 };
     this.signParts = [];
     this.windowFar = new Uint8Array(BUILDINGS.length);
@@ -1166,31 +1168,66 @@ export class City {
   }
 
   initDebris() {
-    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    // Chunky irregular rubble chunks instead of uniform axis-aligned cubes.
-    const chunkGeo = new THREE.DodecahedronGeometry(0.64, 0);
+    // Each pooled piece has two rigid layers sharing one transform: an
+    // irregular raw concrete chunk plus a broken exterior facade shard, so
+    // freshly blasted rubble exposes a grey concrete interior.
+    const chunkGeo = new THREE.DodecahedronGeometry(0.62, 0);
     const pa = chunkGeo.attributes.position;
+    const cCol = new Float32Array(pa.count * 3);
     for (let i = 0; i < pa.count; i++) {
       const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
-      const f = 0.84 + Math.abs(Math.sin(x * 17.3 + y * 9.7 + z * 13.1)) * 0.34;
-      pa.setXYZ(i, x * f, y * f * 0.92, z * f);
+      const f = 0.78 + Math.abs(Math.sin(x * 17.3 + y * 9.7 + z * 13.1)) * 0.38;
+      const sy = 0.78 + Math.abs(Math.cos(x * 8.1 + z * 11.3)) * 0.26;
+      pa.setXYZ(i, x * f, y * f * sy, z * f * (0.88 + Math.abs(Math.sin(y * 12.7 + x * 5.3)) * 0.24));
+      const face = Math.floor(i / 3);
+      const facet = 0.84 + Math.abs(Math.sin(face * 12.9898 + 4.1414)) * 0.34;
+      const m = (0.26 + Math.abs(Math.sin(x * 23.1 + y * 15.7 + z * 19.3)) * 0.16) * facet;
+      cCol[i * 3] = m * 1.02; cCol[i * 3 + 1] = m * 0.99; cCol[i * 3 + 2] = m * 0.93;
     }
     pa.needsUpdate = true;
+    chunkGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
     chunkGeo.computeVertexNormals();
-    this.debrisMesh = new THREE.InstancedMesh(chunkGeo, mat, WORLD.maxDebris);
+    const concreteMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+    this.debrisMesh = new THREE.InstancedMesh(chunkGeo, concreteMat, WORLD.maxDebris);
     this.debrisMesh.frustumCulled = false;
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const facadeGeo = new THREE.BoxGeometry(1.18, 1.02, 0.2, 3, 3, 1);
+    const fp = facadeGeo.attributes.position;
+    for (let i = 0; i < fp.count; i++) {
+      const x = fp.getX(i), y = fp.getY(i), z = fp.getZ(i);
+      const chipX = Math.abs(x) > 0.52 && Math.abs(y) > 0.45 ? 0.12 * Math.sign(x) : 0;
+      const chipY = Math.abs(x) > 0.52 && Math.abs(y) > 0.45 ? 0.12 * Math.sign(y) : 0;
+      const wobble = Math.sin(x * 9.4 + y * 12.1 + z * 7.7) * 0.045;
+      fp.setXYZ(
+        i,
+        x - chipX + wobble * 0.5,
+        y - chipY + Math.cos(y * 10.2 + x * 5.7) * 0.035,
+        z + 0.53 + Math.sin(x * 7.3 + y * 8.9) * 0.03,
+      );
+    }
+    fp.needsUpdate = true;
+    facadeGeo.computeVertexNormals();
+    const facadeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.debrisFacadeMesh = new THREE.InstancedMesh(facadeGeo, facadeMat, WORLD.maxDebris);
+    this.debrisFacadeMesh.frustumCulled = false;
+    this.debrisFacadeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
     for (let i = 0; i < WORLD.maxDebris; i++) {
       this.debrisMesh.setMatrixAt(i, ZERO);
-      this.debrisMesh.setColorAt(i, _c.set(0xffffff));
+      this.debrisMesh.setColorAt(i, _c.setRGB(1, 0.99, 0.96));
+      this.debrisFacadeMesh.setMatrixAt(i, ZERO);
+      this.debrisFacadeMesh.setColorAt(i, _c.set(0xffffff));
       this.debris.push({
         active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), quat: new THREE.Quaternion(),
         axis: new THREE.Vector3(1, 0, 0), ang: 0, scale: new THREE.Vector3(1, 1, 1), color: new THREE.Color(),
-        life: 0, maxLife: 8, grounded: false,
+        concrete: new THREE.Color(1, 0.99, 0.96), life: 0, maxLife: 8, grounded: false, landed: false, rubble: false,
       });
     }
     this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.debrisFacadeMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.debrisMesh);
+    this.scene.add(this.debrisFacadeMesh);
   }
 
   spawnDebris(x, y, z, color, size = 0.8, vx = 0, vy = 5, vz = 0, life = 9) {
@@ -1203,59 +1240,82 @@ export class City {
     slot.vel.set(vx + (r() - 0.5) * 3.5, vy + r() * 4.5, vz + (r() - 0.5) * 3.5);
     slot.quat.set(r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5).normalize();
     slot.axis.set(r() - 0.5, r() - 0.5, r() - 0.5).normalize();
-    slot.ang = 2 + r() * 8;
+    slot.ang = 3 + r() * 9;
     const s = clamp(size, 0.35, 1.5);
     slot.scale.set(s * (0.7 + r() * 0.5), s * (0.55 + r() * 0.65), s * (0.7 + r() * 0.5));
     slot.color.copy(color);
+    const cv = 0.82 + r() * 0.28;
+    slot.concrete.setRGB(cv * 1.02, cv * 0.99, cv * 0.93);
     slot.grounded = false;
+    slot.landed = false;
+    slot.rubble = false;
     const idx = this.debris.indexOf(slot);
-    this.debrisMesh.setColorAt(idx, slot.color);
+    this.debrisMesh.setColorAt(idx, slot.concrete);
+    this.debrisFacadeMesh.setColorAt(idx, slot.color);
     if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    if (this.debrisFacadeMesh.instanceColor) this.debrisFacadeMesh.instanceColor.needsUpdate = true;
     this.debrisActive++;
     return true;
   }
 
   updateDebris(dt) {
     if (!this.debrisMesh) return;
-    const dm = this.debrisMesh;
+    const dm = this.debrisMesh, fm = this.debrisFacadeMesh;
     let dirty = false;
     for (let i = 0; i < this.debris.length; i++) {
       const d = this.debris[i];
       if (!d.active) continue;
       d.life -= dt;
       if (d.life <= 0) {
-        d.active = false; this.debrisActive--; dm.setMatrixAt(i, ZERO); dirty = true; continue;
+        d.active = false; this.debrisActive--; dm.setMatrixAt(i, ZERO); fm.setMatrixAt(i, ZERO); dirty = true; continue;
       }
-      const ground = this.heightAt(d.pos.x, d.pos.z) + d.scale.y * 0.5;
+      const restGround = this.heightAt(d.pos.x, d.pos.z) + d.scale.y * (d.grounded ? 0.36 : 0.48);
       if (!d.grounded) {
         d.vel.y -= 26 * dt;
         d.pos.x += d.vel.x * dt; d.pos.y += d.vel.y * dt; d.pos.z += d.vel.z * dt;
-        if (d.pos.y <= ground) {
-          d.pos.y = ground;
+        if (d.pos.y <= restGround) {
+          d.pos.y = restGround;
+          if (!d.landed) {
+            d.landed = true;
+            if (this.onDebrisLand && d.vel.y < -2.5) this.onDebrisLand(d.pos.x, d.pos.y, d.pos.z, d.scale.y);
+          }
           if (d.vel.y < 0) d.vel.y = -d.vel.y * 0.36;
-          d.vel.x *= 0.68; d.vel.z *= 0.68; d.ang *= 0.6;
-          if (Math.abs(d.vel.y) < 0.9 && Math.hypot(d.vel.x, d.vel.z) < 0.6) d.grounded = true;
+          d.vel.x *= 0.68; d.vel.z *= 0.68; d.ang *= 0.58;
+          if (Math.abs(d.vel.y) < 0.9 && Math.hypot(d.vel.x, d.vel.z) < 0.6) { d.grounded = true; d.rubble = true; }
         }
         if (Math.abs(d.pos.x) > 69) { d.pos.x = Math.sign(d.pos.x) * 69; d.vel.x *= -0.5; }
         if (Math.abs(d.pos.z) > 69) { d.pos.z = Math.sign(d.pos.z) * 69; d.vel.z *= -0.5; }
         _q.setFromAxisAngle(d.axis, d.ang * dt);
         d.quat.premultiply(_q).normalize();
+      } else if (d.rubble) {
+        // Settled rubble rests slightly embedded on the ground.
+        d.pos.y = restGround;
       }
       const fade = d.life < 1.5 ? clamp(d.life / 1.5, 0, 1) : 1;
       _v.copy(d.scale).multiplyScalar(fade);
+      if (d.rubble) _v.y *= 0.82;
       _m.compose(d.pos, d.quat, _v);
       dm.setMatrixAt(i, _m);
+      fm.setMatrixAt(i, _m);
       dirty = true;
     }
-    if (dirty) dm.instanceMatrix.needsUpdate = true;
+    if (dirty) {
+      dm.instanceMatrix.needsUpdate = true;
+      fm.instanceMatrix.needsUpdate = true;
+    }
   }
 
   clearDebris() {
     for (let i = 0; i < this.debris.length; i++) {
-      if (this.debris[i].active) { this.debris[i].active = false; this.debrisMesh.setMatrixAt(i, ZERO); }
+      if (this.debris[i].active) {
+        this.debris[i].active = false;
+        this.debrisMesh.setMatrixAt(i, ZERO);
+        this.debrisFacadeMesh.setMatrixAt(i, ZERO);
+      }
     }
     this.debrisActive = 0;
     this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.debrisFacadeMesh.instanceMatrix.needsUpdate = true;
   }
 
   clearDebrisNear(x, z, radius) {
@@ -1269,9 +1329,13 @@ export class City {
       d.active = false;
       this.debrisActive = Math.max(0, this.debrisActive - 1);
       this.debrisMesh.setMatrixAt(i, ZERO);
+      this.debrisFacadeMesh.setMatrixAt(i, ZERO);
       dirty = true;
     }
-    if (dirty) this.debrisMesh.instanceMatrix.needsUpdate = true;
+    if (dirty) {
+      this.debrisMesh.instanceMatrix.needsUpdate = true;
+      this.debrisFacadeMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ---------------------------------------------------------------- damage
@@ -1285,7 +1349,7 @@ export class City {
     b.active = false; b.collapsed = true;
     b.furnitureReveal = 0;
     setFurnitureState(this, b, false);
-    this.clearDamageDetailsForBuilding(b.index);
+    if (opts.keepDetails !== true) this.clearDamageDetailsForBuilding(b.index);
     const g = this.interiorGroups && this.interiorGroups[b.index];
     if (g) { g.hidden = null; g.prevHidden = null; g.windowsDim = null; g.doorShown = false; }
     if (this.doorMesh) { this.doorMesh.setMatrixAt(b.index, ZERO); this.doorMesh.instanceMatrix.needsUpdate = true; }
@@ -1417,7 +1481,7 @@ export class City {
         }
         touched.push(b);
         if (b.removed / b.blockIds.length >= collapseAt) {
-          this.collapseBuilding(b, { source: { x: cx, y: cy, z: cz } });
+          this.collapseBuilding(b, { source: { x: cx, y: cy, z: cz }, keepDetails: true });
         }
       }
     }
