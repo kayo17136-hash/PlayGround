@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { WORLD, BUILDINGS } from './config.js';
-import { clamp, smoothstep, TAU, GeoBuilder } from './utils.js';
+import { clamp, damp, smoothstep, TAU, GeoBuilder } from './utils.js';
 import { makeCityMapTexture, makeSignAtlas, makeGlowTexture } from './city_map.js';
 import { NavGraph } from './nav.js';
 import { buildProps } from './props.js';
@@ -11,6 +11,7 @@ const _m = new THREE.Matrix4();
 const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _c = new THREE.Color();
+const _e = new THREE.Euler();
 
 const SUBS = {
   hospital: 'Saúde 24 horas', skyscraper: 'Centro Empresarial', apartment: 'Moradia', apartment2: 'Moradia',
@@ -63,16 +64,27 @@ export class City {
     this.onExplosion = null;
     this.stats = { blocks: 0, windows: 0, buildings: 0 };
     this.signParts = [];
+    this.windowFar = new Uint8Array(BUILDINGS.length);
+    this.rebar = [];
+    this.cracks = [];
+    this.rebarCursor = 0;
+    this.crackCursor = 0;
+    this.rebarMax = 160;
+    this.crackMax = 140;
+    this._lastCullT = 0;
 
     this.initTerrain();
     this.initAtlas();
     this.initBuildings();
     buildProps(this);
     this.finalizeInstances(scene);
+    this.initDamageDetails(scene);
+    this.initDoors(scene);
     // Scaled indoor furniture shares three instanced draws and is culled by
     // the same proximity range as the interior shell.
     initFurniture(this);
     this.interiorRange = WORLD.interiorRange;
+    this.interiorRevealRange = WORLD.interiorRevealRange ?? WORLD.interiorRange;
     this.initDebris();
     this.initInteriorCulling();
     for (const b of this.buildings) {
@@ -287,11 +299,11 @@ export class City {
     const local = new THREE.Matrix4().compose(new THREE.Vector3(lx, ly, lz), quat, new THREE.Vector3(sx, sy, sz));
     const baseMatrix = new THREE.Matrix4().multiplyMatrices(b.matrix, local);
     const world = new THREE.Vector3(lx, ly, lz).applyMatrix4(b.matrix);
-    const rec = {
-      building: b.index, lp: new THREE.Vector3(lx, ly, lz), ls: new THREE.Vector3(sx, sy, sz),
-      color, kind, alive: true, baseMatrix, world,
-    };
     const id = this.blocks.length;
+    const rec = {
+      id, building: b.index, lp: new THREE.Vector3(lx, ly, lz), ls: new THREE.Vector3(sx, sy, sz),
+      color, kind, alive: true, baseMatrix, world, soot: 0,
+    };
     this.blocks.push(rec);
     b.blockIds.push(id);
     return id;
@@ -300,8 +312,8 @@ export class City {
   addFreeBlock(x, y, z, sx, sy, sz, colorIn, rotY = 0) {
     const color = typeof colorIn === 'string' ? this.col(colorIn) : colorIn;
     const baseMatrix = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY), new THREE.Vector3(sx, sy, sz));
-    const rec = { building: -1, lp: new THREE.Vector3(x, y, z), ls: new THREE.Vector3(sx, sy, sz), color, kind: 'deco', alive: true, baseMatrix, world: new THREE.Vector3(x, y, z) };
     const id = this.blocks.length;
+    const rec = { id, building: -1, lp: new THREE.Vector3(x, y, z), ls: new THREE.Vector3(sx, sy, sz), color, kind: 'deco', alive: true, baseMatrix, world: new THREE.Vector3(x, y, z), soot: 0 };
     this.blocks.push(rec);
     return id;
   }
@@ -849,61 +861,323 @@ export class City {
     scene.add(this.lightMesh);
   }
 
+  // -------------------------------------------------------------- doors
+  // Closed door leaves conceal the open doorway while the camera is far away;
+  // they swing inward as the building reveals its interior at 18 units.
+  initDoors(scene) {
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.doorMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, this.buildings.length);
+    this.doorMesh.frustumCulled = false;
+    this.doorMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.buildings.forEach((b, i) => {
+      this.doorMesh.setMatrixAt(i, ZERO);
+      _c.set(b.accent).multiplyScalar(0.72);
+      this.doorMesh.setColorAt(i, _c);
+    });
+    this.doorMesh.instanceMatrix.needsUpdate = true;
+    if (this.doorMesh.instanceColor) this.doorMesh.instanceColor.needsUpdate = true;
+    scene.add(this.doorMesh);
+  }
+
+  _doorMatrix(b, angle, out) {
+    const w = Math.max(0.4, b.doorW - 0.14);
+    const h = Math.max(0.5, b.doorH - 0.05);
+    const hx = -b.doorW / 2 + 0.07;
+    const hz = b.size / 2 - 0.12;
+    _q.setFromEuler(new THREE.Euler(0, angle, 0));
+    _v.set(hx + Math.cos(angle) * w * 0.5, h * 0.5 + 0.02, hz - Math.sin(angle) * w * 0.5);
+    _m.compose(_v, _q, new THREE.Vector3(w, h, 0.12));
+    out.multiplyMatrices(b.matrix, _m);
+    return out;
+  }
+
+  _setDoor(b, angle) {
+    if (!this.doorMesh) return false;
+    const g = this.interiorGroups && this.interiorGroups[b.index];
+    if (!b.active || b.underConstruction) {
+      if (g && g.doorShown === false) return false;
+      if (g) g.doorShown = false;
+      this.doorMesh.setMatrixAt(b.index, ZERO);
+      return true;
+    }
+    if (g && g.doorShown === true) return false;
+    if (g) g.doorShown = true;
+    this._doorMatrix(b, angle, _m);
+    this.doorMesh.setMatrixAt(b.index, _m);
+    return true;
+  }
+
+  // ------------------------------------------------------ damage details
+  initDamageDetails(scene) {
+    // Bent rebar rods (pooled torus arcs) and facade cracks on damaged blocks.
+    const rebarGeo = new THREE.TorusGeometry(0.34, 0.032, 4, 7, Math.PI * 0.88);
+    const rebarMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.rebarMesh = new THREE.InstancedMesh(rebarGeo, rebarMat, this.rebarMax);
+    this.rebarMesh.frustumCulled = false;
+    this.rebarMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.rebar.length = 0;
+    for (let i = 0; i < this.rebarMax; i++) {
+      this.rebar.push({ active: false, building: -1 });
+      this.rebarMesh.setMatrixAt(i, ZERO);
+      this.rebarMesh.setColorAt(i, _c.set(0x6b4433));
+    }
+    this.rebarMesh.instanceMatrix.needsUpdate = true;
+    if (this.rebarMesh.instanceColor) this.rebarMesh.instanceColor.needsUpdate = true;
+    scene.add(this.rebarMesh);
+
+    const crackGeo = new THREE.BoxGeometry(0.06, 1, 0.045);
+    const crackMat = new THREE.MeshBasicMaterial({ color: 0x17120f, toneMapped: false });
+    this.crackMesh = new THREE.InstancedMesh(crackGeo, crackMat, this.crackMax);
+    this.crackMesh.frustumCulled = false;
+    this.crackMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cracks.length = 0;
+    for (let i = 0; i < this.crackMax; i++) {
+      this.cracks.push({ active: false, building: -1 });
+      this.crackMesh.setMatrixAt(i, ZERO);
+    }
+    this.crackMesh.instanceMatrix.needsUpdate = true;
+    scene.add(this.crackMesh);
+  }
+
+  _applyBlockTint(rec) {
+    if (!this.blockMesh || rec.id == null) return;
+    _c.copy(rec.color);
+    const soot = clamp(rec.soot || 0, 0, 1);
+    if (soot > 0) _c.multiplyScalar(1 - soot * 0.62);
+    this.blockMesh.setColorAt(rec.id, _c);
+  }
+
+  spawnRebar(bIndex, x, y, z, scaleLen = 1) {
+    const idx = this.rebarCursor;
+    this.rebarCursor = (this.rebarCursor + 1) % this.rebarMax;
+    const rec = this.rebar[idx];
+    rec.active = true; rec.building = bIndex;
+    _e.set((Math.random() - 0.5) * 2.4, Math.random() * TAU, (Math.random() - 0.5) * 2.4);
+    _q.setFromEuler(_e);
+    const len = clamp(scaleLen * (0.45 + Math.random() * 0.65), 0.28, 1.25);
+    _v.set(x, y, z);
+    _s.set(len * (0.7 + Math.random() * 0.35), len, len * (0.7 + Math.random() * 0.35));
+    _m.compose(_v, _q, _s);
+    this.rebarMesh.setMatrixAt(idx, _m);
+    _c.setHex(Math.random() < 0.5 ? 0x6b4433 : 0x80523b);
+    this.rebarMesh.setColorAt(idx, _c);
+    if (this.rebarMesh.instanceColor) this.rebarMesh.instanceColor.needsUpdate = true;
+    this.rebarMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  spawnCrackOnBlock(b, rec, blast) {
+    const s = b.size, t = b.t;
+    const lp = rec.lp, ls = rec.ls;
+    let nx = 0, nz = 0;
+    const sideX = Math.abs(Math.abs(lp.x) - (s / 2 - t / 2)) < 0.35;
+    const sideZ = Math.abs(Math.abs(lp.z) - (s / 2 - t / 2)) < 0.35;
+    if (sideX && (!sideZ || Math.abs(lp.x) > Math.abs(lp.z))) nx = Math.sign(lp.x) || 1;
+    else if (sideZ) nz = Math.sign(lp.z) || 1;
+    else return false;
+    // Pick the face closest to the blast.
+    if (nx) nx = Math.sign((blast.x - rec.world.x) * b.cos - (blast.z - rec.world.z) * b.sin) || nx;
+    else nz = Math.sign((blast.x - rec.world.x) * b.sin + (blast.z - rec.world.z) * b.cos) || nz;
+    const lx = lp.x + nx * (ls.x * 0.5 + 0.03);
+    const lz = lp.z + nz * (ls.z * 0.5 + 0.03);
+    const ly = lp.y + (Math.random() - 0.5) * ls.y * 0.55;
+    _v.set(lx, ly, lz).applyMatrix4(b.matrix);
+    const tilt = (Math.random() - 0.5) * 0.9;
+    _q.setFromEuler(new THREE.Euler(0, b.yaw + (nx ? Math.PI / 2 : 0), tilt, 'YXZ'));
+    _s.set(0.65 + Math.random() * 0.55, clamp(ls.y * (0.45 + Math.random() * 0.55), 0.4, 1.8), 1);
+    _m.compose(_v, _q, _s);
+    const idx = this.crackCursor;
+    this.crackCursor = (this.crackCursor + 1) % this.crackMax;
+    this.cracks[idx].active = true;
+    this.cracks[idx].building = b.index;
+    this.crackMesh.setMatrixAt(idx, _m);
+    this.crackMesh.instanceMatrix.needsUpdate = true;
+    return true;
+  }
+
+  clearDamageDetailsForBuilding(bIndex) {
+    let rd = false, cd = false;
+    for (let i = 0; i < this.rebar.length; i++) {
+      if (!this.rebar[i].active || this.rebar[i].building !== bIndex) continue;
+      this.rebar[i].active = false; this.rebar[i].building = -1;
+      this.rebarMesh.setMatrixAt(i, ZERO); rd = true;
+    }
+    for (let i = 0; i < this.cracks.length; i++) {
+      if (!this.cracks[i].active || this.cracks[i].building !== bIndex) continue;
+      this.cracks[i].active = false; this.cracks[i].building = -1;
+      this.crackMesh.setMatrixAt(i, ZERO); cd = true;
+    }
+    if (rd) this.rebarMesh.instanceMatrix.needsUpdate = true;
+    if (cd) this.crackMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  clearAllDamageDetails() {
+    for (let i = 0; i < this.rebar.length; i++) {
+      this.rebar[i].active = false; this.rebar[i].building = -1;
+      this.rebarMesh.setMatrixAt(i, ZERO);
+    }
+    for (let i = 0; i < this.cracks.length; i++) {
+      this.cracks[i].active = false; this.cracks[i].building = -1;
+      this.crackMesh.setMatrixAt(i, ZERO);
+    }
+    this.rebarMesh.instanceMatrix.needsUpdate = true;
+    this.crackMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  resetDamageForBuilding(b) {
+    for (const id of b.blockIds) {
+      const rec = this.blocks[id];
+      if (rec.soot) { rec.soot = 0; this._applyBlockTint(rec); }
+    }
+    if (this.blockMesh && this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
+    this.clearDamageDetailsForBuilding(b.index);
+    b.damage = 0;
+  }
+
   // ------------------------------------------------------- interior culling
   // Interior geometry (slabs, stairs, rails, inner walls, ceiling lights) is
   // grouped per building and skipped entirely beyond WORLD.interiorRange.
   initInteriorCulling() {
     this.interiorRange = WORLD.interiorRange;
+    this.interiorRevealRange = WORLD.interiorRevealRange ?? WORLD.interiorRange;
     this.interiorGroups = this.buildings.map(b => ({
       b,
       blocks: b.blockIds.filter(id => INTERIOR_KINDS.has(this.blocks[id].kind)),
       lights: b.lightIds.slice(),
       hidden: null,
+      doorOpen: 0,
+      doorTarget: 0,
+      doorShown: null,
+      doorDirty: false,
+      doorMatSet: false,
+      windowsDim: null,
     }));
-    this.updateInteriorCulling(this.camera ? this.camera.position : null);
+    this.updateInteriorCulling(this.camera ? this.camera.position : null, 1);
   }
 
   invalidateInteriorCulling() {
-    if (this.interiorGroups) for (const g of this.interiorGroups) g.hidden = null;
+    if (!this.interiorGroups) return;
+    for (const g of this.interiorGroups) {
+      g.hidden = null;
+      g.prevHidden = null;
+      g.doorTarget = null;
+      g.doorShown = null;
+      g.doorDirty = true;
+      g.windowsDim = null;
+    }
   }
 
-  updateInteriorCulling(camPos) {
+  _applyWindowColor(wid) {
+    const w = this.windows[wid];
+    const night = this._night || 0;
+    const litF = smoothstep(0.22, 0.72, night);
+    const t = litF * (w.on ? 1 : 0.02);
+    _c.copy(w.glass).lerp(w.lit, t);
+    if (litF > 0 && !w.on) _c.multiplyScalar(1 - litF * 0.35);
+    // Far windows read as dark unlit glass so interiors stay concealed.
+    if (this.windowFar[w.building]) _c.multiplyScalar(0.38);
+    this.windowMesh.setColorAt(wid, _c);
+  }
+
+  updateInteriorCulling(camPos, forceDt = 0) {
     if (!this.interiorGroups || !camPos) return;
-    const range = this.interiorRange;
-    const range2 = range * range;
-    let blocksDirty = false, lightsDirty = false;
+    const hideR = this.interiorRange;
+    const revealR = this.interiorRevealRange;
+    const hide2 = hideR * hideR, reveal2 = revealR * revealR;
+    const now = (typeof performance !== 'undefined' ? performance.now() : 0);
+    const dt = forceDt || (this._lastCullT ? Math.min(0.12, Math.max(0, (now - this._lastCullT) / 1000)) : 0.016);
+    this._lastCullT = now;
+    let blocksDirty = false, lightsDirty = false, doorsDirty = false, winDirty = false;
     for (const g of this.interiorGroups) {
       const b = g.b;
-      const dx = camPos.x - b.x, dy = camPos.y - b.H * 0.5, dz = camPos.z - b.z;
-      const far = dx * dx + dy * dy + dz * dz > range2;
       // Buildings being rebuilt are driven by the reconstruction stage visuals.
-      if (b.underConstruction) continue;
-      const hide = !b.active || far;
-      // Furniture follows the same proximity rule (and reveal progress).
-      if (!b.underConstruction) {
-        const showFurniture = !hide && b.active !== false;
-        setFurnitureState(this, b, showFurniture, b.furnitureReveal ?? 1);
+      if (b.underConstruction) {
+        if (g.doorShown !== false) { g.doorShown = false; this.doorMesh.setMatrixAt(b.index, ZERO); doorsDirty = true; }
+        g.doorTarget = 0; g.doorOpen = 0; g.doorDirty = false; g.doorMatSet = false;
+        continue;
       }
-      if (g.hidden === hide) continue;
+      const dx = camPos.x - b.x, dy = camPos.y - b.H * 0.5, dz = camPos.z - b.z;
+      const dist2 = dx * dx + dy * dy + dz * dz;
+      // Hysteresis: reveal at <= 18 units, hide again only beyond 20 units.
+      let hide = g.hidden;
+      if (hide === null) hide = !b.active || dist2 > hide2;
+      else if (hide) { if (dist2 <= reveal2) hide = false; }
+      else if (dist2 > hide2) hide = true;
+      if (!b.active) hide = true;
       g.hidden = hide;
-      for (const id of g.blocks) {
-        const rec = this.blocks[id];
-        this.blockMesh.setMatrixAt(id, (!hide && rec.alive) ? rec.baseMatrix : ZERO);
+
+      // Furniture follows the same proximity rule (and reveal progress).
+      const showFurniture = !hide && b.active !== false;
+      setFurnitureState(this, b, showFurniture, b.furnitureReveal ?? 1);
+
+      if (g.windowsDim !== hide) {
+        g.windowsDim = hide;
+        const far = hide ? 1 : 0;
+        if (this.windowFar[b.index] !== far) {
+          this.windowFar[b.index] = far;
+          for (const wid of b.windowIds) { this._applyWindowColor(wid); winDirty = true; }
+        }
       }
-      if (g.blocks.length) blocksDirty = true;
-      for (const lid of g.lights) {
-        const rec = this.lightRecs[lid];
-        this.lightMesh.setMatrixAt(lid, (!hide && !rec.hidden) ? rec.baseMatrix : ZERO);
+
+      // Interior blocks and ceiling lights only need work on state change.
+      if (g.prevHidden !== hide) {
+        g.prevHidden = hide;
+        for (const id of g.blocks) {
+          const rec = this.blocks[id];
+          this.blockMesh.setMatrixAt(id, (!hide && rec.alive) ? rec.baseMatrix : ZERO);
+        }
+        if (g.blocks.length) blocksDirty = true;
+        for (const lid of g.lights) {
+          const rec = this.lightRecs[lid];
+          this.lightMesh.setMatrixAt(lid, (!hide && !rec.hidden) ? rec.baseMatrix : ZERO);
+        }
+        if (g.lights.length) lightsDirty = true;
       }
-      if (g.lights.length) lightsDirty = true;
+
+      // Collapsed buildings keep no door leaf at all.
+      if (!b.active) {
+        if (g.doorShown !== false) {
+          g.doorShown = false; g.doorTarget = 0; g.doorOpen = 0;
+          g.doorDirty = false; g.doorMatSet = false;
+          this.doorMesh.setMatrixAt(b.index, ZERO); doorsDirty = true;
+        }
+        continue;
+      }
+      // Door leaf closes for far interiors and swings open at reveal range.
+      const doorTarget = hide ? 0 : 1;
+      if (!g.doorShown) { g.doorShown = true; g.doorDirty = true; }
+      if (g.doorTarget !== doorTarget) {
+        g.doorTarget = doorTarget;
+        g.doorDirty = true;
+      }
+      const next = forceDt ? doorTarget : damp(g.doorOpen, doorTarget, 10, dt);
+      if (Math.abs(next - g.doorOpen) > 0.001 || g.doorDirty || !g.doorMatSet) {
+        g.doorOpen = Math.abs(next - doorTarget) < 0.002 ? doorTarget : next;
+        this._doorMatrix(b, g.doorOpen * 1.42, _m);
+        this.doorMesh.setMatrixAt(b.index, _m);
+        doorsDirty = true;
+        g.doorMatSet = true;
+        g.doorDirty = Math.abs(g.doorOpen - doorTarget) > 0.002;
+      }
     }
     if (blocksDirty) this.blockMesh.instanceMatrix.needsUpdate = true;
     if (lightsDirty) this.lightMesh.instanceMatrix.needsUpdate = true;
+    if (doorsDirty && this.doorMesh) this.doorMesh.instanceMatrix.needsUpdate = true;
+    if (winDirty && this.windowMesh.instanceColor) this.windowMesh.instanceColor.needsUpdate = true;
   }
 
   initDebris() {
     const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.debrisMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, WORLD.maxDebris);
+    // Chunky irregular rubble chunks instead of uniform axis-aligned cubes.
+    const chunkGeo = new THREE.DodecahedronGeometry(0.64, 0);
+    const pa = chunkGeo.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
+      const f = 0.84 + Math.abs(Math.sin(x * 17.3 + y * 9.7 + z * 13.1)) * 0.34;
+      pa.setXYZ(i, x * f, y * f * 0.92, z * f);
+    }
+    pa.needsUpdate = true;
+    chunkGeo.computeVertexNormals();
+    this.debrisMesh = new THREE.InstancedMesh(chunkGeo, mat, WORLD.maxDebris);
     this.debrisMesh.frustumCulled = false;
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < WORLD.maxDebris; i++) {
@@ -1011,6 +1285,10 @@ export class City {
     b.active = false; b.collapsed = true;
     b.furnitureReveal = 0;
     setFurnitureState(this, b, false);
+    this.clearDamageDetailsForBuilding(b.index);
+    const g = this.interiorGroups && this.interiorGroups[b.index];
+    if (g) { g.hidden = null; g.prevHidden = null; g.windowsDim = null; g.doorShown = false; }
+    if (this.doorMesh) { this.doorMesh.setMatrixAt(b.index, ZERO); this.doorMesh.instanceMatrix.needsUpdate = true; }
     for (const id of b.blockIds) {
       const rec = this.blocks[id];
       if (rec.alive) { rec.alive = false; this.blockMesh.setMatrixAt(id, ZERO); b.removed++; }
@@ -1067,26 +1345,66 @@ export class City {
     const dropped = [];
     const blast = _v.set(cx, cy, cz);
     const touched = [];
+    let colorDirty = false, rebarCount = 0, crackCount = 0;
     for (const b of this.buildings) {
       if (!b.active) continue;
       const reach = radius + b.size * 0.75 + 2;
       if (Math.hypot(b.x - cx, b.z - cz) > reach) continue;
       let removedHere = 0;
       let newly = [];
+      const survivors = [];
+      const sootReach = radius * 1.55;
       for (const id of b.blockIds) {
         const rec = this.blocks[id];
         if (!rec.alive) continue;
         const d = rec.world.distanceTo(blast);
-        if (d > radius) continue;
-        if (power < 1 && Math.random() > power) continue;
-        this.hideBlock(rec, id);
-        b.removed++; removedHere++;
-        newly.push(rec);
-        if (freeDebris && dropped.length < 14 && this.debrisActive + dropped.length < WORLD.maxDebris) {
-          if (rec.kind !== 'detail' && (rec.kind !== 'trim' || Math.random() < 0.45)) dropped.push(rec);
+        if (d <= radius) {
+          if (power < 1 && Math.random() > power) { survivors.push([rec, d]); continue; }
+          this.hideBlock(rec, id);
+          b.removed++; removedHere++;
+          newly.push(rec);
+          if (freeDebris && dropped.length < 14 && this.debrisActive + dropped.length < WORLD.maxDebris) {
+            if (rec.kind !== 'detail' && (rec.kind !== 'trim' || Math.random() < 0.45)) dropped.push(rec);
+          }
+        } else if (d <= sootReach) {
+          survivors.push([rec, d]);
         }
       }
       if (removedHere > 0) {
+        // Progressive soot scorches surviving panels around the impact.
+        for (const [rec, d] of survivors) {
+          if (rec.kind === 'detail' && Math.random() < 0.4) continue;
+          const f = clamp(1 - d / sootReach, 0, 1);
+          const add = (0.22 + f * 0.62) * (0.55 + 0.45 * Math.abs(power));
+          if (add > rec.soot) {
+            rec.soot = clamp(add, 0, 0.95);
+            this._applyBlockTint(rec);
+            colorDirty = true;
+          }
+        }
+        // Bent rebar protrudes from freshly broken edges.
+        for (const rec of newly) {
+          if (rebarCount >= 9) break;
+          if (rec.kind === 'detail' || rec.kind === 'trim') continue;
+          if (Math.random() > 0.42 + Math.min(0.3, power * 0.3)) continue;
+          const n = 1 + (Math.random() < 0.45 ? 1 : 0);
+          for (let k = 0; k < n && rebarCount < 9; k++) {
+            const px = rec.world.x + (Math.random() - 0.5) * rec.ls.x * 0.7;
+            const py = rec.world.y + (Math.random() - 0.5) * rec.ls.y * 0.7;
+            const pz = rec.world.z + (Math.random() - 0.5) * rec.ls.z * 0.7;
+            this.spawnRebar(b.index, px, py, pz, 0.65 + Math.random() * 0.5);
+            rebarCount++;
+          }
+        }
+        // Jagged cracks propagate across nearby surviving wall panels.
+        let tries = 0;
+        for (const [rec, d] of survivors) {
+          if (crackCount >= 9 || tries++ > 60) break;
+          if (rec.kind !== 'wall' && rec.kind !== 'lintel' && rec.kind !== 'inner') continue;
+          if (Math.random() > 0.36) continue;
+          if (this.spawnCrackOnBlock(b, rec, blast)) crackCount++;
+        }
+        b.damage = clamp((b.damage || 0) + removedHere / (b.blockIds.length || 1), 0, 1);
         // remove window panes around destroyed panels
         for (const wid of b.windowIds) {
           const w = this.windows[wid];
@@ -1105,11 +1423,12 @@ export class City {
     }
     if (dropped.length) {
       for (const rec of dropped) {
-        const sc = clamp(Math.max(rec.ls.x, rec.ls.y, rec.ls.z) * 0.38, 0.4, 1.2);
+        const sc = clamp(Math.max(rec.ls.x, rec.ls.y, rec.ls.z) * 0.42, 0.42, 1.25);
         const dx = rec.world.x - cx, dz = rec.world.z - cz, dl = Math.hypot(dx, dz) || 1;
         this.spawnDebris(rec.world.x, rec.world.y, rec.world.z, rec.color, sc, dx / dl * 6, 5 + Math.random() * 6, dz / dl * 6, 8 + Math.random() * 3);
       }
     }
+    if (colorDirty && this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
     if (touched.length) {
       this.blockMesh.instanceMatrix.needsUpdate = true;
       this.windowMesh.instanceMatrix.needsUpdate = true;
@@ -1122,9 +1441,12 @@ export class City {
     for (let i = 0; i < this.blocks.length; i++) {
       const rec = this.blocks[i];
       if (!rec.alive) { rec.alive = true; this.blockMesh.setMatrixAt(i, rec.baseMatrix); }
+      if (rec.soot) { rec.soot = 0; this._applyBlockTint(rec); }
     }
+    if (this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
+    this.clearAllDamageDetails();
     for (const b of this.buildings) {
-      b.active = true; b.collapsed = false; b.removed = 0; b.underConstruction = false;
+      b.active = true; b.collapsed = false; b.removed = 0; b.underConstruction = false; b.damage = 0;
       b.furnitureReveal = 1;
       this.setSignVisible(b, true);
       for (const wid of b.windowIds) {
@@ -1157,6 +1479,10 @@ export class City {
     b.furnitureReveal = 0;
     b._reconShown = new Set();
     setFurnitureState(this, b, false);
+    this.resetDamageForBuilding(b);
+    const dg = this.interiorGroups && this.interiorGroups[b.index];
+    if (dg) { dg.doorShown = false; dg.doorTarget = 0; dg.doorOpen = 0; }
+    if (this.doorMesh) { this.doorMesh.setMatrixAt(b.index, ZERO); this.doorMesh.instanceMatrix.needsUpdate = true; }
     for (const id of b.blockIds) {
       this.blockMesh.setMatrixAt(id, ZERO);
     }
@@ -1237,8 +1563,15 @@ export class City {
     b.active = true;
     b.collapsed = false;
     b.removed = 0;
+    b.damage = 0;
     b.furnitureReveal = 1;
     b._reconShown = null;
+    this.resetDamageForBuilding(b);
+    for (const id of b.blockIds) {
+      const rec = this.blocks[id];
+      if (rec.soot) { rec.soot = 0; this._applyBlockTint(rec); }
+    }
+    if (this.blockMesh.instanceColor) this.blockMesh.instanceColor.needsUpdate = true;
     for (const id of b.blockIds) {
       const rec = this.blocks[id];
       rec.alive = true;
@@ -1293,6 +1626,8 @@ export class City {
       _c.copy(w.glass).lerp(w.lit, t);
       // slightly cool/darken unlit glass at night
       if (litF > 0 && !w.on) _c.multiplyScalar(1 - litF * 0.35);
+      // Far buildings keep windows dark so they never reveal interior detail.
+      if (this.windowFar[w.building]) _c.multiplyScalar(0.38);
       this.windowMesh.setColorAt(i, _c);
     }
     if (this.windowMesh.instanceColor) this.windowMesh.instanceColor.needsUpdate = true;

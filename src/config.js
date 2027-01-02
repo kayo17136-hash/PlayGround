@@ -8,6 +8,7 @@ export const WORLD = {
   cameraFar: 260,
   fogNear: 150,
   interiorRange: 20,
+  interiorRevealRange: 18,
   maxDebris: 40,
   cloudCount: 18,
   npcCount: 50,

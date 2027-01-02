@@ -990,6 +990,8 @@ async function boot() {
       fpsSamples.push(fps); if (fpsSamples.length > 4) fpsSamples.shift();
       frames = 0; fpsTimer = 0;
       const avg = fpsSamples.reduce((a, b) => a + b, 0) / fpsSamples.length;
+      // Adapt pooled effect density when sustained frame rate drops below 30 FPS.
+      fx.updatePerformance(avg);
       const txt = `${avg >= 10 ? Math.round(avg) : avg.toFixed(1)} FPS`;
       if (txt !== lastFpsText) {
         lastFpsText = txt;

@@ -7,7 +7,7 @@ const G = {
   torso: new THREE.BoxGeometry(0.5, 0.64, 0.3),
   head: new THREE.SphereGeometry(0.195, 10, 8),
   hair: new THREE.SphereGeometry(0.205, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.62),
-  leg: new THREE.CylinderGeometry(0.095, 0.078, 0.82, 6),
+  leg: new THREE.CylinderGeometry(0.095, 0.078, 0.86, 6),
   arm: new THREE.CylinderGeometry(0.078, 0.062, 0.62, 6),
   shoe: new THREE.BoxGeometry(0.17, 0.1, 0.28),
   hand: new THREE.SphereGeometry(0.068, 7, 5),
@@ -40,14 +40,15 @@ function buildBase(mats) {
 
   const legL = new THREE.Group();
   legL.position.set(-0.125, 0.86, 0);
-  legL.add(mesh(G.leg, mats.pants, 0, -0.41, 0));
-  legL.add(mesh(G.shoe, mats.dark, 0, -0.79, 0.055));
+  // Legs span the full hip-to-ground distance and shoes rest at y = 0.
+  legL.add(mesh(G.leg, mats.pants, 0, -0.43, 0));
+  legL.add(mesh(G.shoe, mats.dark, 0, -0.81, 0.055));
   body.add(legL);
 
   const legR = new THREE.Group();
   legR.position.set(0.125, 0.86, 0);
-  legR.add(mesh(G.leg, mats.pants, 0, -0.41, 0));
-  legR.add(mesh(G.shoe, mats.dark, 0, -0.79, 0.055));
+  legR.add(mesh(G.leg, mats.pants, 0, -0.43, 0));
+  legR.add(mesh(G.shoe, mats.dark, 0, -0.81, 0.055));
   body.add(legR);
 
   body.add(mesh(G.torso, mats.shirt, 0, 1.18, 0));

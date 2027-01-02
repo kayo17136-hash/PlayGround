@@ -517,7 +517,9 @@ export class Gameplay {
       x, z, groundY, toY: targetY + 0.35, warnT: 0,
       from, arc: 3.2 + Math.random() * 1.4, spin: 5 + Math.random() * 4,
     });
+    this.fx.beginEvent('bomb', flight + 8.5);
     this.fx.spawnRing(x, groundY + 0.12, z, { r0: 1.6, r1: 0.45, dur: 0.55, color: 0xff8a3d });
+    this.fx.spawnFakeLight(from.x, from.y, from.z, 0xff8a3d, { dur: 0.35, intensity: 4, radius: 12, glows: 1 });
     this.crowd.areaMoodEvent(x, z, 10, { delta: -3, reason: 'Bomba lançada por perto', tag: 'fear', tagDur: 8 });
   }
 
@@ -527,8 +529,13 @@ export class Gameplay {
       radius, duration, color, power: 1, owner: 'tool',
     });
     bh._gtick = 0.15;
+    bh._fxT = 0.05;
+    this.fx.beginEvent('blackhole', duration + 1.4);
     this.fx.spawnRing(bh.x, 0.2, bh.z, { r0: 0.5, r1: radius, dur: 0.8, color: 0xb388ff });
     this.fx.spawnRing(bh.x, 0.2, bh.z, { r0: 0.2, r1: radius * 0.7, dur: 0.9, color: 0x6fd6ff, delay: 0.12 });
+    this.fx.spawnShockwave(bh.x, 2.4, bh.z, radius, { dur: 0.9, color: 0xb388ff, opacity: 0.34, squash: 0.85 });
+    this.fx.spawnFakeLight(bh.x, 3.4, bh.z, 0xb388ff, { dur: duration, intensity: 7, radius: radius * 2.2, glows: 2 });
+    this.fx.spawnGroundMark(bh.x, this.city.heightAt(bh.x, bh.z), bh.z, radius * 0.88, { life: duration + 6, color: 0x8a6bd8 });
     this.fx.shake(0.35, 0.55);
     return bh;
   }
@@ -548,7 +555,10 @@ export class Gameplay {
       group, x, z, groundY, from, toY: targetY + 0.6, t: 0, dur: 1.45,
       phase: 'warning', phaseT: 0, phaseDur: 1.45, trailT: 0, warnNext: 0, spin: rand(1.5, 3),
     });
+    this.fx.beginEvent('meteor', 1.45 + 10.5);
     this.fx.spawnRing(x, groundY + 0.12, z, { r0: 4.8, r1: 0.7, dur: 1.35, color: 0xff5d3a });
+    this.fx.spawnFakeLight(from.x, from.y, from.z, 0xff7a2a, { dur: 0.8, intensity: 6, radius: 26, glows: 1 });
+    this.fx.spawnGroundMark(x, groundY, z, 2.8, { life: 1.5, color: 0xff7a4a, scale: 0.85 });
     this.crowd.areaMoodEvent(x, z, 20, { delta: -7, reason: 'Meteoro se aproximando', tag: 'fear', tagDur: 14 });
     this.toast('Alerta! Meteoro a caminho!');
   }
@@ -583,7 +593,10 @@ export class Gameplay {
       phase: 'warning', phaseT: 0, phaseDur: 2.0, peakDur: 8.6, afterDur: 3.2,
       t: 0, nextDamage: 0.1, nextRing: 0, nextSpin: 0, nextFx: 0.1, nextMood: 0,
     });
+    this.fx.beginEvent('tornado', 2.0 + 8.6 + 3.2 + 2.0);
     this.fx.spawnRing(gx, gy + 0.2, gz, { r0: 0.8, r1: 7, dur: 0.7, color: 0x8fd6e8 });
+    this.fx.spawnShockwave(gx, gy + 1.4, gz, 7, { dur: 0.7, color: 0x8fd6e8, opacity: 0.24, squash: 0.8 });
+    this.fx.spawnGroundMark(gx, gy, gz, 4.4, { life: 14, color: 0x9db6c6, scale: 0.9 });
     this.crowd.areaMoodEvent(gx, gz, 26, { delta: -9, reason: 'Alerta de tornado', tag: 'fear', tagDur: 16 });
     this.toast('Alerta de tornado! Afaste-se da área!');
   }
@@ -593,8 +606,10 @@ export class Gameplay {
       phase: 'warning', phaseT: 0, t: 0, next: 0, nextCrack: 0,
       warningDur: 2.2, peakDur: 3.6, afterDur: 4.4,
     };
+    this.fx.beginEvent('quake', 2.2 + 3.6 + 4.4 + 1.5);
     this.crowd.cityMoodEvent({ delta: -7, reason: 'Alerta de terremoto', tag: 'fear', tagDur: 16 });
     this.fx.shake(0.18, 0.5);
+    this.fx.spawnShockwave(0, 0.4, 0, 24, { dur: 1.6, color: 0xf2b84b, opacity: 0.18, squash: 0.45 });
     this.toast('Alerta sísmico: terremoto a caminho!');
   }
 
@@ -641,6 +656,7 @@ export class Gameplay {
       peakDur: travel / 20, afterDur: 6.0, t: 0,
       nextFx: 0, nextMood: 0, nextRing: 0, hitBuildings: new Set(),
     });
+    this.fx.beginEvent('tsunami', 2.4 + travel / 20 + 6.6 + 1.5);
     this.crowd.cityMoodEvent({ delta: -8, reason: 'Alerta de tsunami', tag: 'fear', tagDur: 18 });
     this.fx.spawnRing(px, this.city.heightAt(px, pz) + 0.15, pz, { r0: 1.2, r1: 11, dur: 1.1, color: 0x4fb8ff });
     this.fx.spawnRing(px, this.city.heightAt(px, pz) + 0.15, pz, { r0: 0.6, r1: 6, dur: 0.9, color: 0xbfefff, delay: 0.2 });
@@ -673,6 +689,7 @@ export class Gameplay {
     if (cds[idx] > 0.001) return false;
     cds[idx] = abilities[idx].cd;
     h.attackT = 0.25;
+    this.fx.beginEvent('ability', idx === 1 ? 2.6 : 1.0);
 
     const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
     const cy = h.y + h.model.chestY * h.scale;
@@ -709,6 +726,9 @@ export class Gameplay {
         h.trailT = 0;
         this.fx.spawnRing(h.x, h.y + 0.16, h.z, { r0: 0.5, r1: 4.2, dur: 0.5, color: 0x35e7ff });
         this.fx.burst(h.x, cy, h.z, 0x7ef3ff, 16, 8, { up: 2.5, life: 0.5 });
+        this.fx.spawnFakeLight(h.x, cy, h.z, 0x35e7ff, { dur: 0.5, intensity: 12, radius: 22, glows: 2 });
+        this.fx.spawnShockwave(h.x, h.y + 0.8, h.z, 6.5, { dur: 0.5, color: 0x35e7ff, opacity: 0.3, squash: 0.65 });
+        this.fx.spawnGroundMark(h.x, h.y, h.z, 4.2, { life: 10, color: 0x9fe6ff, scale: 0.85 });
       }
     } else if (h.kind === 'void') {
       if (idx === 0) {
@@ -725,6 +745,9 @@ export class Gameplay {
         this.crowd.coneBlast(h.x, h.z, h.yaw, 6.0, 0.95, { strength: 14, up: 5.6, recover: 4.2 });
         this.city.damageArea(h.x + fx * 2.6, cy, h.z + fz * 2.6, 3.9, 0.94, { collapseAt: 0.24 });
         this.fx.burst(h.x + fx * 2.6, cy, h.z + fz * 2.6, 0xff4d6d, 10, 8, { up: 2, life: 0.35, color2: 0xffd6e2 });
+        this.fx.spawnFakeLight(h.x + fx * 2.4, cy, h.z + fz * 2.4, 0xff4d6d, { dur: 0.36, intensity: 8, radius: 14, glows: 2 });
+        this.fx.spawnShockwave(h.x + fx * 2.2, h.y + 0.6, h.z + fz * 2.2, 4.2, { dur: 0.36, color: 0xff4d6d, opacity: 0.3, squash: 0.6 });
+        this.fx.spawnGroundMark(h.x + fx * 2.2, h.y, h.z + fz * 2.2, 2.8, { life: 10, color: 0xffb8c8, scale: 0.8 });
         this.fx.shake(0.28, 0.28);
       } else {
         this.domains.push({
@@ -743,6 +766,11 @@ export class Gameplay {
         this.fx.spawnRing(h.x + fx * 2.8, h.y + 0.18, h.z + fz * 2.8, { r0: 0.5, r1: 4.6, dur: 0.45, color: 0xffb454 });
         this.fx.burst(h.x + fx * 3, cy, h.z + fz * 3, 0xffb454, 16, 11, { up: 4, life: 0.45 });
         this.fx.dustPuff(h.x + fx * 3, h.y + 0.2, h.z + fz * 3, 8, { radius: 2.4, life: 1.1, speed: 4, up: 2 });
+        this.fx.spawnFakeLight(h.x + fx * 3, cy, h.z + fz * 3, 0xffb454, { dur: 0.45, intensity: 12, radius: 20, glows: 2 });
+        this.fx.spawnShockwave(h.x + fx * 2.8, h.y + 0.8, h.z + fz * 2.8, 5.2, { dur: 0.42, color: 0xffb454, opacity: 0.32, squash: 0.6 });
+        this.fx.spawnGroundMark(h.x + fx * 2.8, h.y, h.z + fz * 2.8, 3.6, { life: 12, color: 0xffd6a8, scale: 0.9 });
+        this.fx.fire(h.x + fx * 2.6, h.y + 0.3, h.z + fz * 2.6, 4, { spread: 1.2, speed: 1.8, life: 0.6, up: 2.5 });
+        this.fx.smokeSprite(h.x + fx * 2.4, h.y + 0.6, h.z + fz * 2.4, 3, { life: 2.2, color: 0x8b7f72, color2: 0x554d45, size0: 1.4, size1: 4.0, alpha: 0.4, up: 1.8, speed: 1.4 });
         this.fx.shake(0.55, 0.45);
       } else {
         this.crowd.radialBlast(h.x, h.z, 12, { strength: 14, up: 9, recover: 4.8 });
@@ -755,6 +783,12 @@ export class Gameplay {
         }
         this.fx.dustPuff(h.x, h.y + 0.2, h.z, 18, { radius: 4.5, life: 1.8, speed: 6, up: 3 });
         this.fx.burst(h.x, h.y + 0.4, h.z, 0xffb454, 16, 13, { up: 5, life: 0.5 });
+        this.fx.spawnFlash(h.x, h.y + 1.5, h.z, 0xffc878, 8, 0.3);
+        this.fx.spawnFakeLight(h.x, h.y + 2.2, h.z, 0xffb454, { dur: 0.8, intensity: 20, radius: 34, glows: 3 });
+        this.fx.spawnShockwave(h.x, h.y + 1.4, h.z, 14, { dur: 0.75, color: 0xffb454, opacity: 0.4, squash: 0.55 });
+        this.fx.spawnGroundMark(h.x, h.y, h.z, 10.5, { life: 18, color: 0xffd6a8, scale: 1.05 });
+        this.fx.smokeColumn(h.x, h.y + 0.2, h.z, { height: 10, puffs: 9, color: 0x6b625a, color2: 0x403a35, life: 3.4 });
+        this.fx.fire(h.x, h.y + 0.3, h.z, 12, { spread: 4.2, speed: 2.8, life: 1.0, up: 4.5, colors: [0xffe08a, 0xffb454, 0xff7a2a] });
         this.fx.shake(0.9, 0.7);
       }
     }
@@ -788,10 +822,15 @@ export class Gameplay {
     this.city.damageArea(o.x, o.y, o.z, 3.9, 0.86);
     this.crowd.radialBlast(o.x, o.z, 5.2, { strength: 9, up: 4.6, inward: true, recover: 4.5 });
     const gy = this.city.heightAt(o.x, o.z) + 0.16;
+    this.fx.beginEvent('void-orb', 2.0);
     this.fx.spawnRing(o.x, gy, o.z, { r0: 4.4, r1: 0.4, dur: 0.5, color: 0xb388ff });
     this.fx.spawnRing(o.x, gy, o.z, { r0: 0.4, r1: 5.6, dur: 0.65, color: 0x6fd6ff, delay: 0.05 });
+    this.fx.spawnShockwave(o.x, o.y, o.z, 4.8, { dur: 0.45, color: 0xb388ff, opacity: 0.36, squash: 0.72 });
+    this.fx.spawnGroundMark(o.x, gy, o.z, 3.4, { life: 12, color: 0xa98cff });
+    this.fx.spawnFakeLight(o.x, o.y, o.z, 0xb388ff, { dur: 0.5, intensity: 12, radius: 16, glows: 2 });
     this.fx.burst(o.x, o.y, o.z, 0xb388ff, 16, 9, { up: 2, life: 0.45, color2: 0x6fd6ff });
-    this.fx.dustPuff(o.x, gy, o.z, 5, { radius: 2.2, life: 1.0, speed: 3, up: 1.5 });
+    this.fx.dustPuff(o.x, gy, o.z, 5, { radius: 2.2, life: 1.0, speed: 3, up: 1.5, color: 0xbfb0e8 });
+    this.fx.smokeSprite(o.x, gy + 0.2, o.z, 4, { life: 2.0, color: 0x5a4c88, color2: 0x2a2444, size0: 1.2, size1: 3.2, alpha: 0.5, up: 1.2 });
     this.fx.shake(0.25, 0.3);
   }
 
@@ -814,10 +853,22 @@ export class Gameplay {
     this.city.damageArea(x, Math.max(y, gy + 0.6), z, br, opts.power ?? 0.96, { collapseAt: opts.collapseAt ?? 0.27 });
     this.crowd.radialBlast(x, z, nr, { strength: opts.strength ?? 12.5, up: opts.up ?? 6, recover: 4.6 });
     const col = opts.color ?? 0xffb25e;
+    this.fx.beginEvent(opts.event ?? 'explosion', 2.2 + (opts.shakeDur ?? 0.5));
     this.fx.spawnRing(x, gy, z, { r0: 0.5, r1: nr, dur: 0.55, color: col });
     this.fx.spawnRing(x, gy, z, { r0: 0.3, r1: nr * 0.7, dur: 0.7, color: 0xffffff, delay: 0.06 });
+    this.fx.spawnShockwave(x, gy + 0.5, z, nr * (opts.shockScale ?? 1), { dur: 0.52, color: col, opacity: 0.32, squash: 0.58 });
+    this.fx.spawnGroundMark(x, gy, z, br * (opts.markScale ?? 1.05), { life: 16, color: opts.markColor ?? 0xffffff });
+    this.fx.spawnFakeLight(x, gy + 1.4, z, col, { dur: 0.65, intensity: 16, radius: nr * 3.2, glows: 3 });
     this.fx.burst(x, y + 0.5, z, col, opts.sparks ?? 26, opts.sparkSpeed ?? 14, { up: 4, life: 0.7, color2: 0xff5a2a });
     this.fx.dustPuff(x, gy, z, 12, { radius: br * 0.9, life: 1.8, speed: 4.2, up: 2.4 });
+    this.fx.smokeColumn(x, gy, z, {
+      height: opts.smokeHeight ?? br * 1.5, puffs: opts.smokePuffs ?? 7,
+      color: opts.smokeColor ?? 0x5b5450, life: opts.smokeLife ?? 3.2,
+    });
+    this.fx.fire(x, gy + 0.5, z, opts.fireCount ?? 7, {
+      spread: br * 0.34, speed: 2.0, life: 0.85, up: 3.8,
+      colors: opts.fireColors ?? [0xffe08a, 0xff9a3d, 0xff5a2a],
+    });
     this.fx.shake(opts.shake ?? 0.55, opts.shakeDur ?? 0.5);
   }
 
@@ -928,7 +979,10 @@ export class Gameplay {
       if (a.t >= a.dur) { this.aftermaths.splice(i, 1); continue; }
       if (Math.hypot(cam.x - a.x, cam.z - a.z) > 70) continue;
       a.nextFx -= dt;
+      a.nextFire -= dt;
       if (a.nextFx > 0) continue;
+      // Residue keeps the event particle budget open while smoke/fire linger.
+      this.fx.beginEvent(a.kind, 0.45);
       const u = a.t / a.dur;
       const env = 1 - u * 0.8;
       if (a.kind === 'bomb' || a.kind === 'meteor') {
@@ -936,21 +990,40 @@ export class Gameplay {
         const ang = Math.random() * TAU, r = Math.sqrt(Math.random()) * a.radius * 0.85;
         const x = clamp(a.x + Math.cos(ang) * r, -67, 67), z = clamp(a.z + Math.sin(ang) * r, -67, 67);
         const gy = this.city.heightAt(x, z) + 0.3;
-        this.fx.smoke(x, gy + 0.4, z, 1, { life: 2.2, color: a.kind === 'meteor' ? 0x6b5f58 : 0x5a5552, spread: 1.0 });
+        this.fx.smoke(x, gy + 0.4, z, 1, {
+          life: 2.6, color: a.kind === 'meteor' ? 0x68605a : 0x5a5552, color2: 0x383330,
+          size0: 0.9, size1: 3.0, alpha: 0.5, up: 1.5, speed: 0.5,
+        });
         if (Math.random() < 0.55 * env) this.fx.ember(x, gy, z, 1);
         if (Math.random() < 0.18 * env) this.fx.sparkPuff(x, gy, z, 1, 0xffb454);
+        // Persistent fires and glowing embers near the cratered area.
+        if (a.nextFire <= 0) {
+          a.nextFire = 0.22 + Math.random() * 0.16;
+          const fa = Math.random() * TAU, fr = Math.sqrt(Math.random()) * a.radius * 0.62;
+          const fx = clamp(a.x + Math.cos(fa) * fr, -67, 67), fz = clamp(a.z + Math.sin(fa) * fr, -67, 67);
+          const fy = this.city.heightAt(fx, fz) + 0.18;
+          const envFire = env * (a.kind === 'meteor' ? 1 : 0.75);
+          this.fx.fire(fx, fy, fz, Math.random() < envFire ? 2 : 1, {
+            spread: 0.5, speed: 1.1, life: 0.65, up: 2.0,
+            colors: a.kind === 'meteor' ? [0xffe08a, 0xff8a3d, 0xff4a1f] : [0xffd166, 0xff9a3d, 0xff6a2a],
+          });
+          if (Math.random() < 0.35 * envFire) this.fx.sparkPuff(fx, fy + 0.2, fz, 1, 0xffc46b);
+          if (Math.random() < 0.12 * envFire) this.fx.spawnFakeLight(fx, fy + 0.8, fz, 0xff8a3d, { dur: 0.55, intensity: 6, radius: 12, glows: 1 });
+        }
       } else if (a.kind === 'tsunami') {
         a.nextFx = 0.28;
         const ang = Math.random() * TAU, r = Math.sqrt(Math.random()) * a.radius;
         const x = clamp(a.x + Math.cos(ang) * r, -67, 67), z = clamp(a.z + Math.sin(ang) * r, -67, 67);
         const gy = this.city.heightAt(x, z) + 0.08;
         this.fx.foam(x, gy + 0.1, z, 2, { speed: 1.2, spread: 1.6 });
+        if (Math.random() < 0.3) this.fx.smokeSprite(x, gy + 0.2, z, 1, { life: 1.8, color: 0xcfeaff, color2: 0x7fb8dd, size0: 1.0, size1: 2.8, alpha: 0.24, up: 0.5, speed: 0.5 });
         if (Math.random() < 0.4) this.fx.spawnRing(x, gy + 0.06, z, { r0: 0.5, r1: 2.6, dur: 1.2, color: 0x8fd6ff });
       } else if (a.kind === 'tornado') {
         a.nextFx = 0.35;
         const ang = Math.random() * TAU, r = Math.sqrt(Math.random()) * a.radius;
         const x = a.x + Math.cos(ang) * r, z = a.z + Math.sin(ang) * r;
         this.fx.dustPuff(x, this.city.heightAt(x, z) + 0.2, z, 2, { radius: 2.8, life: 1.2, speed: 2.4, up: 1.6, color: 0xccc4b8 });
+        if (Math.random() < 0.4) this.fx.smokeSprite(x, this.city.heightAt(x, z) + 0.4, z, 1, { life: 1.9, color: 0x9b948e, color2: 0x615b56, size0: 1.0, size1: 3.0, alpha: 0.3, up: 1.2, speed: 1.0 });
       }
     }
   }
@@ -972,10 +1045,18 @@ export class Gameplay {
       // Warning: blinking halo and pulsing target marker before impact.
       const blink = 0.75 + 0.25 * Math.sin(b.phaseT * 28);
       if (b.halo) b.halo.scale.setScalar(1.7 * blink);
+      b.trailT = (b.trailT ?? 0) - dt;
+      if (b.trailT <= 0) {
+        b.trailT = 0.075;
+        this.fx.burst(x, y, z, 0xffb066, 2, 1.4, { up: 0.4, grav: 1.2, life: 0.32, color2: 0xff5a3a });
+        this.fx.smokeSprite(x, y, z, 1, { life: 0.9, color: 0x6b625d, color2: 0x3b3532, size0: 0.55, size1: 1.35, alpha: 0.34, up: 0.5, speed: 0.25 });
+      }
       b.warnT -= dt;
       if (b.warnT <= 0) {
         b.warnT = 0.16;
         this.fx.spawnRing(b.x, b.groundY + 0.12, b.z, { r0: 0.35, r1: 1.45, dur: 0.42, color: 0xff5a3a, width: 0.6 });
+        if (Math.random() < 0.5) this.fx.fire(b.x, b.groundY + 0.08, b.z, 1, { spread: 0.7, speed: 0.8, life: 0.34, up: 1.4 });
+        if (Math.random() < 0.35) this.fx.dustPuff(b.x, b.groundY + 0.12, b.z, 1, { radius: 1.2, life: 0.7, speed: 1.8, up: 0.9, color: 0xffc6a0 });
       }
       if (u >= 1) {
         this.scene.remove(b.group);
@@ -987,11 +1068,15 @@ export class Gameplay {
 
   _bombImpact(b) {
     const gy = this.city.heightAt(b.x, b.z) + 0.15;
-    this._explode(b.x, b.toY, b.z, { color: 0xff9a3d, npcRadius: 8.4, blockRadius: 5.8, power: 0.96, strength: 12.5, up: 6 });
+    this.fx.beginEvent('bomb', 8.5);
+    this._explode(b.x, b.toY, b.z, {
+      color: 0xff9a3d, npcRadius: 8.4, blockRadius: 5.8, power: 0.96, strength: 12.5, up: 6,
+      event: 'bomb', smokeHeight: 9, smokePuffs: 7, smokeColor: 0x55504c, fireCount: 8, markColor: 0xfff0dd,
+    });
     this.fx.spawnFlash(b.x, Math.max(b.toY, gy + 0.6), b.z, 0xffd08a, 6.5, 0.3);
     this.fx.spawnMushroom(b.x, gy, b.z, 0xff9a3d, { dur: 1.8, height: 5.6, radius: 3.2, stemColor: 0xb9a48f, coreColor: 0xffe07a });
     this._spawnImpactCracks(b.x, b.z, 5, 2.0, 4.8);
-    this.aftermaths.push({ kind: 'bomb', x: b.x, z: b.z, y: gy, t: 0, dur: 6.5, radius: 5.6, nextFx: 0.2 });
+    this.aftermaths.push({ kind: 'bomb', x: b.x, z: b.z, y: gy, t: 0, dur: 6.5, radius: 5.6, nextFx: 0.2, nextFire: 0.35 });
     this.crowd.areaMoodEvent(b.x, b.z, 18, { delta: -11, reason: 'Explosão de bomba', tag: 'fear', tagDur: 18 });
     this.toast('Bomba detonou!');
   }
@@ -1013,7 +1098,8 @@ export class Gameplay {
       if (m.trailT <= 0) {
         m.trailT = 0.04;
         this.fx.burst(x, y, z, 0xff7a2a, 2, 2.5, { up: 0, grav: 0.5, life: 0.3, color2: 0xffe07a });
-        this.fx.dustPuff(x, y - 0.4, z, 1, { radius: 0.5, life: 0.5, speed: 0.6, up: 0.2, color: 0x8f7c6c });
+        this.fx.fire(x, y, z, 1, { spread: 0.35, speed: 1.0, life: 0.4, up: 0.4, colors: [0xffe07a, 0xff8a3d, 0xff4d2a] });
+        this.fx.smokeSprite(x, y - 0.2, z, 1, { life: 1.4, color: 0x6a5d57, color2: 0x3b3431, size0: 0.8, size1: 2.2, alpha: 0.36, up: 0.5, speed: 0.4 });
       }
       // Warning: target reticle pulses while the meteor falls.
       m.warnNext -= dt;
@@ -1032,15 +1118,19 @@ export class Gameplay {
 
   _meteorImpact(m) {
     const gy = this.city.heightAt(m.x, m.z) + 0.15;
+    this.fx.beginEvent('meteor', 10.5);
     this._explode(m.x, m.toY, m.z, {
       color: 0xff6a2a, npcRadius: 12.5, blockRadius: 8.4, power: 1, strength: 16.5, up: 9.5,
       sparks: 36, sparkSpeed: 17, shake: 1.05, shakeDur: 0.8,
+      event: 'meteor', smokeHeight: 14, smokePuffs: 9, smokeColor: 0x4e4743, fireCount: 12, markColor: 0xffe4cc,
+      fireColors: [0xffe08a, 0xff8a3d, 0xff4a1f], markScale: 1.3, shockScale: 1.25,
     });
     this.city.raiseTerrain(m.x, m.z, -0.72, 5.4);
     this.fx.spawnFlash(m.x, gy + 1.2, m.z, 0xffb066, 10, 0.38);
     this.fx.spawnMushroom(m.x, gy, m.z, 0xff6a2a, { dur: 2.5, height: 9, radius: 5, stemColor: 0xb9a48f, coreColor: 0xffe07a });
+    this.fx.fire(m.x, gy + 0.3, m.z, 10, { spread: 3.4, speed: 2.6, life: 1.2, up: 5.5 });
     this._spawnImpactCracks(m.x, m.z, 7, 2.4, 6.0);
-    this.aftermaths.push({ kind: 'meteor', x: m.x, z: m.z, y: gy, t: 0, dur: 8.5, radius: 7.5, nextFx: 0.2 });
+    this.aftermaths.push({ kind: 'meteor', x: m.x, z: m.z, y: gy, t: 0, dur: 8.5, radius: 7.5, nextFx: 0.2, nextFire: 0.28 });
     this.crowd.areaMoodEvent(m.x, m.z, 26, { delta: -13, reason: 'Meteoro caiu perto', tag: 'fear', tagDur: 22 });
     this.toast('Impacto de meteoro!');
   }
@@ -1091,7 +1181,27 @@ export class Gameplay {
         const dr = clamp(radius * 0.42, 2.2, 4.8);
         this.city.damageArea(bh.x, 2.4, bh.z, dr, 0.55);
         this.fx.spawnRing(bh.x, 0.18, bh.z, { r0: dr * 0.2, r1: radius * 0.85, dur: 0.65, color: 0xb388ff });
-        this.fx.dustPuff(bh.x, 0.4, bh.z, 3, { radius: radius * 0.4, life: 1.1, speed: 3.5, up: 1.2 });
+        this.fx.dustPuff(bh.x, 0.4, bh.z, 3, { radius: radius * 0.4, life: 1.1, speed: 3.5, up: 1.2, color: 0x9c8ed0 });
+      }
+      bh._fxT = (bh._fxT ?? 0.1) - dt;
+      if (bh._fxT <= 0) {
+        bh._fxT = 0.12;
+        const a = Math.random() * TAU, r = Math.sqrt(Math.random()) * radius * 0.72;
+        const px = bh.x + Math.cos(a) * r, pz = bh.z + Math.sin(a) * r;
+        const py = Math.max(0.3, this.city.heightAt(px, pz) + 0.3 + Math.random() * 1.8);
+        this.fx.smokeSprite(px, py, pz, 1, { life: 1.5, color: 0x5f4f9c, color2: 0x241a48, size0: 0.9, size1: 2.8, alpha: 0.38, up: 0.7, speed: 0.5 });
+        if (Math.random() < 0.4) this.fx.fire(px, py, pz, 1, { spread: 0.4, speed: 0.8, life: 0.55, up: 1.1, colors: [0xd9b8ff, 0xb388ff, 0x6fd6ff] });
+        if (Math.random() < 0.35) this.fx.sparkPuff(px, py, pz, 1, 0xb388ff);
+        if (Math.random() < 0.12) this.fx.shake(0.12, 0.25);
+      }
+      if (bh.age >= bh.duration && !bh._residueDone) {
+        bh._residueDone = true;
+        this.fx.spawnShockwave(bh.x, 2.5, bh.z, radius * 1.25, { dur: 0.8, color: 0xb388ff, opacity: 0.4, squash: 0.7 });
+        this.fx.spawnFakeLight(bh.x, 3.2, bh.z, 0xc2a4ff, { dur: 0.7, intensity: 12, radius: radius * 2.5, glows: 3 });
+        this.fx.dustPuff(bh.x, 0.5, bh.z, 8, { radius: radius * 0.6, life: 1.8, speed: 5, up: 2.4, color: 0x9b8dc4 });
+        this.fx.smokeColumn(bh.x, 0.2, bh.z, { height: 7, puffs: 6, color: 0x514678, color2: 0x241d3d, life: 3.4 });
+        this.fx.spawnGroundMark(bh.x, this.city.heightAt(bh.x, bh.z), bh.z, radius * 0.95, { life: 18, color: 0x8a6bd8, scale: 1.1 });
+        this.fx.shake(0.55, 0.6);
       }
     }
   }
@@ -1117,10 +1227,19 @@ export class Gameplay {
           t.nextRing = 0.32;
           this.fx.spawnRing(t.x, gy + 0.2, t.z, { r0: 0.6, r1: 4 + 6 * u, dur: 0.65, color: 0x8fd6e8 });
           this.fx.dustPuff(t.x, gy + 0.2, t.z, 2, { radius: 3.2, life: 1.1, speed: 3, up: 1.8, color: 0xcfc6b8 });
+          const a = Math.random() * TAU, rr = 1.2 + Math.random() * 2.4;
+          this.fx.smokeSprite(t.x + Math.cos(a) * rr, gy + 0.8 + Math.random() * 2.2, t.z + Math.sin(a) * rr, 1, {
+            life: 1.8, color: 0x8b8580, color2: 0x5a5652, size0: 1.0, size1: 3.0, alpha: 0.34, up: 1.8, speed: 1.2,
+          });
+          if (Math.random() < 0.4) this.fx.sparkPuff(t.x + rand(-2, 2), gy + 1.5 + Math.random() * 2, t.z + rand(-2, 2), 1, 0xaee7ff);
+          if (Math.random() < 0.25) this.fx.spawnFakeLight(t.x, gy + 2.5, t.z, 0x8fd6e8, { dur: 0.28, intensity: 5, radius: 14, glows: 1 });
         }
         if (t.phaseT >= t.phaseDur) {
           t.phase = 'peak'; t.phaseT = 0;
           t.nextDamage = 0.15; t.nextRing = 0; t.nextMood = 0;
+          this.fx.spawnShockwave(t.x, gy + 1.8, t.z, 9, { dur: 0.7, color: 0x8fd6e8, opacity: 0.3, squash: 0.7 });
+          this.fx.spawnFakeLight(t.x, gy + 4, t.z, 0x8fd6e8, { dur: 0.75, intensity: 10, radius: 22, glows: 2 });
+          this.fx.spawnGroundMark(t.x, gy, t.z, 5.6, { life: 16, color: 0x9db6c6, scale: 0.92 });
           this.crowd.areaMoodEvent(t.x, t.z, 24, { delta: -10, reason: 'Tornado destruindo tudo', tag: 'fear', tagDur: 18 });
           this.toast('Tornado formado!');
         }
@@ -1167,11 +1286,20 @@ export class Gameplay {
           t.nextDamage = 0.3;
           this.city.damageArea(t.x, 2.8 + Math.sin(t.t * 3) * 1.2, t.z, 4.0, 0.58);
           this.fx.dustPuff(t.x, gy2 + 0.2, t.z, 3, { radius: 3.2, life: 1.1, speed: 4, up: 2.2, color: 0xcfc6b8 });
+          if (Math.random() < 0.5) {
+            const a = Math.random() * TAU, rr = Math.random() * 3;
+            this.fx.smokeSprite(t.x + Math.cos(a) * rr, gy2 + 0.4, t.z + Math.sin(a) * rr, 2, {
+              life: 2.1, color: 0x7a7470, color2: 0x4e4946, size0: 1.2, size1: 3.8, alpha: 0.42, up: 2.4, speed: 1.7,
+            });
+            this.fx.fire(t.x + rand(-1.5, 1.5), gy2 + 0.2, t.z + rand(-1.5, 1.5), 1, { spread: 0.5, speed: 1.2, life: 0.5, up: 1.4 });
+          }
         }
         t.nextRing -= dt;
         if (t.nextRing <= 0) {
           t.nextRing = 0.42;
           this.fx.spawnRing(t.x, gy2 + 0.2, t.z, { r0: 0.5, r1: 6.2, dur: 0.5, color: 0x8fd6e8 });
+          if (Math.random() < 0.35) this.fx.spawnRing(t.x, gy2 + 0.24, t.z, { r0: 2.2, r1: 0.6, dur: 0.45, color: 0xffffff, delay: 0.05 });
+          if (Math.random() < 0.2) this.fx.spawnFakeLight(t.x, gy2 + 2.8, t.z, 0xaee7ff, { dur: 0.26, intensity: 6, radius: 16, glows: 1 });
         }
         t.nextMood -= dt;
         if (t.nextMood <= 0) {
@@ -1180,6 +1308,7 @@ export class Gameplay {
         }
         if (t.phaseT >= t.peakDur) {
           t.phase = 'aftermath'; t.phaseT = 0;
+          this.fx.spawnGroundMark(t.x, gy2, t.z, 7.2, { life: 20, color: 0x9db6c6, scale: 1.0 });
           this.aftermaths.push({ kind: 'tornado', x: t.x, z: t.z, y: gy2, t: 0, dur: t.afterDur, radius: 6.5, nextFx: 0.1 });
           this.toast('Tornado perdendo força…');
         }
@@ -1216,6 +1345,9 @@ export class Gameplay {
       if (t.nextFx <= 0) {
         t.nextFx = 0.35;
         this.fx.dustPuff(t.x + rand(-3, 3), gy3 + 0.2, t.z + rand(-3, 3), 2, { radius: 2.6, life: 1.2, speed: 2.4, up: 1.6, color: 0xcfc6b8 });
+        if (Math.random() < 0.5) this.fx.smokeSprite(t.x + rand(-3, 3), gy3 + 0.5, t.z + rand(-3, 3), 1, {
+          life: 2.0, color: 0x8b8580, color2: 0x5a5652, size0: 1.0, size1: 3.0, alpha: 0.3, up: 1.4, speed: 1.2,
+        });
       }
       if (t.phaseT >= t.afterDur) {
         this.scene.remove(t.group);
@@ -1248,10 +1380,14 @@ export class Gameplay {
           const ex = w.originX + (w.dirX === 0 ? dx : 0);
           const ez = w.originZ + (w.dirZ === 0 ? dx : 0);
           this.fx.foam(ex, 0.8, ez, 2, { speed: 1.6, spread: 3.2 });
+          this.fx.smokeSprite(ex, 1.2, ez, 1, { life: 1.6, color: 0xbfe6ff, color2: 0x7fbde6, size0: 1.2, size1: 3.2, alpha: 0.26, up: 0.8, speed: 0.8 });
+          const gyT = this.city.heightAt(px, pz);
+          if (Math.random() < 0.5) this.fx.spawnFakeLight(px, gyT + 1.2, pz, 0x4fb8ff, { dur: 0.4, intensity: 4, radius: 18, glows: 1 });
         }
         if (w.phaseT >= w.phaseDur) {
           w.phase = 'peak'; w.phaseT = 0; w.nextFx = 0; w.nextMood = 0;
           this.crowd.cityMoodEvent({ delta: -5, reason: 'Onda gigante chegando', tag: 'fear', tagDur: 18 });
+          this.fx.spawnShockwave(w.originX, 1.4, w.originZ, 28, { dur: 1.2, color: 0xbfefff, opacity: 0.24, squash: 0.36 });
           this.fx.shake(0.35, 0.8);
           this.toast('Tsunami chegando!');
         }
@@ -1281,6 +1417,13 @@ export class Gameplay {
             const hy = Math.max(0.35, this.city.heightAt(lx, lz) + 0.25);
             this.fx.foam(lx, hy, lz, 1, { speed: 1.5, spread: 1.2 });
             if (Math.random() < 0.35) this.fx.waterJet(lx, hy + 0.2, lz, w.dirX, 0.4, w.dirZ, 1, 0.8);
+            if (Math.random() < 0.42) {
+              this.fx.smokeSprite(lx, hy + 0.4, lz, 1, {
+                life: 1.7, color: 0xd6efff, color2: 0x7fb8dd, size0: 1.3, size1: 3.8, alpha: 0.3, up: 0.9, speed: 0.9,
+              });
+              this.fx.dustPuff(lx, hy, lz, 1, { radius: 1.6, life: 0.8, speed: 2.0, up: 1.2, color: 0xcfe8f5 });
+            }
+            if (Math.random() < 0.28) this.fx.spawnFakeLight(lx, hy + 1.4, lz, 0x6fd6ff, { dur: 0.4, intensity: 5, radius: 18, glows: 1 });
           }
         }
 
@@ -1321,6 +1464,8 @@ export class Gameplay {
           this.fx.foam(b.x, 1.0, b.z, 2, { speed: 2.2, spread: 3.2, vx: w.dirX * 8, vz: w.dirZ * 8 });
           this.fx.dustPuff(b.x, gyB + 0.4, b.z, 2, { radius: 2.5, life: 1.1, speed: 3, up: 1.6, color: 0xd9e7ef });
           this.fx.spawnRing(b.x, gyB + 0.2, b.z, { r0: 1.2, r1: b.size, dur: 0.7, color: 0x6fd6ff });
+          this.fx.smokeColumn(b.x, gyB + 0.2, b.z, { height: 4.5, puffs: 4, color: 0xbfc8cc, color2: 0x6d7a82, life: 2.4 });
+          this.fx.spawnShockwave(b.x, gyB + 1.2, b.z, 7, { dur: 0.55, color: 0xbfefff, opacity: 0.26, squash: 0.55 });
           this.fx.shake(0.24, 0.35);
         }
 
@@ -1346,7 +1491,10 @@ export class Gameplay {
         if (w.s >= w.travel) {
           w.phase = 'aftermath'; w.phaseT = 0; w.nextFx = 0;
           this.crowd.cityMoodEvent({ delta: -4, reason: 'Cidade alagada', tag: 'grief', tagDur: 18 });
-          this.aftermaths.push({ kind: 'tsunami', x: clamp(w.targetX, -55, 55), z: clamp(w.targetZ, -55, 55), y: 0, t: 0, dur: w.afterDur + 0.6, radius: 22, nextFx: 0.15 });
+          const mx = clamp(w.targetX, -55, 55), mz = clamp(w.targetZ, -55, 55);
+          this.fx.spawnGroundMark(mx, this.city.heightAt(mx, mz), mz, 20, { life: 24, color: 0x8fd6ff, scale: 1.0 });
+          this.fx.spawnShockwave(mx, 0.8, mz, 24, { dur: 1.1, color: 0xbfefff, opacity: 0.2, squash: 0.28 });
+          this.aftermaths.push({ kind: 'tsunami', x: mx, z: mz, y: 0, t: 0, dur: w.afterDur + 0.6, radius: 22, nextFx: 0.15 });
           this.toast('A água está recuando…');
         }
         continue;
@@ -1399,10 +1547,14 @@ export class Gameplay {
         const gy = this.city.heightAt(x, z) + 0.05;
         this.fx.spawnCrack(x, gy, z, rand(0, TAU), rand(2, 4.5), rand(0.12, 0.22), 16 + Math.random() * 8);
         this.fx.dustPuff(x, gy + 0.1, z, 2, { radius: 1.6, life: 1.0, speed: 1.4, up: 0.8, color: 0xcfc6b8 });
+        if (Math.random() < 0.35) this.fx.sparkPuff(x, gy + 0.4, z, 1, 0xffd166);
+        if (Math.random() < 0.25) this.fx.spawnFakeLight(x, gy + 1.4, z, 0xf2b84b, { dur: 0.5, intensity: 5, radius: 16, glows: 1 });
       }
       if (q.phaseT >= q.warningDur) {
         q.phase = 'peak'; q.phaseT = 0; q.next = 0;
         this.crowd.cityMoodEvent({ delta: -5, reason: 'Terremoto devastador', tag: 'fear', tagDur: 16 });
+        this.fx.spawnShockwave(0, 1.2, 0, 34, { dur: 1.3, color: 0xf2b84b, opacity: 0.26, squash: 0.45 });
+        this.fx.spawnFakeLight(0, 4, 0, 0xf2b84b, { dur: 1.0, intensity: 8, radius: 44, glows: 2 });
         this.fx.shake(0.85, 3.2);
         this.toast('Terremoto! Segure-se!');
       }
@@ -1419,11 +1571,17 @@ export class Gameplay {
           const pz = b.z + rand(-b.size * 0.35, b.size * 0.35);
           this.city.damageArea(px, b.H * 0.42, pz, rand(2.6, 3.9), 0.72);
           this.fx.dustPuff(px, 1.0, pz, 4, { radius: 2.8, life: 1.2, speed: 2.6, up: 1.4, color: 0xcfc6b8 });
+          this.fx.smokeSprite(px, 1.4, pz, 2, { life: 2.0, color: 0x9a938c, color2: 0x5e5954, size0: 1.2, size1: 3.4, alpha: 0.36, up: 1.6, speed: 1.4 });
           const gy = this.city.heightAt(px, pz) + 0.16;
           this.fx.spawnRing(px, gy, pz, { r0: 0.5, r1: 5.0, dur: 0.5, color: 0xf2b84b });
+          this.fx.spawnShockwave(px, 1.0, pz, 5.2, { dur: 0.5, color: 0xf2b84b, opacity: 0.24, squash: 0.5 });
+          this.fx.spawnFakeLight(px, 2.0, pz, 0xf2b84b, { dur: 0.42, intensity: 6, radius: 18, glows: 1 });
+          this.fx.fire(px, gy + 0.1, pz, 2, { spread: 1.2, speed: 1.2, life: 0.5, up: 1.5, colors: [0xffe08a, 0xffa24a] });
+          if (Math.random() < 0.25) this.fx.spawnFlash(px, gy + 0.8, pz, 0xffd58a, 4, 0.2);
           if (Math.random() < 0.45) {
             this.fx.spawnCrack(px, gy - 0.1, pz, rand(0, TAU), rand(2.4, 5.4), rand(0.14, 0.26), 16 + Math.random() * 8);
           }
+          this._spawnImpactCracks(px, pz, 2, 2.4, 4.6);
         }
         for (const npc of this.crowd.npcs) {
           if (npc.controlled || npc.mode === 'home' || npc.mode === 'ragdoll') continue;
@@ -1484,6 +1642,10 @@ export class Gameplay {
         this.fx.spawnRing(d.x, this.city.heightAt(d.x, d.z) + 0.2, d.z, { r0: 1.0, r1: 7.8, dur: 0.5, color: 0xff4d6d });
         this.fx.spawnRing(d.x, this.city.heightAt(d.x, d.z) + 0.2, d.z, { r0: 6.5, r1: 1.0, dur: 0.55, color: 0xff9ab0 });
         this.fx.burst(d.x, d.y, d.z, 0xff4d6d, 10, 10, { up: 3, life: 0.45, color2: 0xffd6e2 });
+        this.fx.spawnShockwave(d.x, 1.2, d.z, 8.4, { dur: 0.5, color: 0xff4d6d, opacity: 0.28, squash: 0.6 });
+        this.fx.spawnFakeLight(d.x, 2.4, d.z, 0xff4d6d, { dur: 0.38, intensity: 9, radius: 20, glows: 2 });
+        this.fx.spawnGroundMark(d.x, this.city.heightAt(d.x, d.z), d.z, 6.8, { life: 12, color: 0xffb8c8, scale: 0.95 });
+        this.fx.smokeSprite(d.x, 0.5, d.z, 2, { life: 1.8, color: 0x8a3f5a, color2: 0x3f1f2c, size0: 1.2, size1: 3.6, alpha: 0.32, up: 1.6, speed: 1.4 });
         this.fx.shake(0.32, 0.34);
       }
       if (d.t >= d.dur) this.domains.splice(i, 1);
@@ -1607,11 +1769,20 @@ export class Gameplay {
       m.armR.rotation.x = -1.65 * Math.max(0, k);
       m.armL.rotation.x = 0.5 * Math.max(0, k);
     }
-    m.body.position.y = Math.abs(Math.sin(h.phase)) * 0.045 * h.moveAmt + Math.sin(this.time * 1.7) * 0.012;
+    // Keep the rig grounded: the walk cycle comes from the legs, never a
+    // positive body bob that would lift the shoes off the pavement.
+    m.body.position.y = 0;
     m.root.position.set(h.x, h.y, h.z);
     m.root.rotation.y = h.yaw;
     if (m.extras.orb) {
-      m.extras.orb.position.y = 1.36 + Math.sin(this.time * 2.4) * 0.07;
+      // The void orb orbits the actual left-hand anchor of the arm rig.
+      const armX = m.armL.rotation.x;
+      const reach = 0.65;
+      m.extras.orb.position.set(
+        m.armL.position.x,
+        m.armL.position.y - Math.cos(armX) * reach + Math.sin(this.time * 2.4) * 0.035,
+        -Math.sin(armX) * reach + 0.07,
+      );
       m.extras.orb.rotation.y += dt * 2.5;
       if (m.extras.orbRing) m.extras.orbRing.rotation.z += dt * 3;
     }
@@ -1624,7 +1795,9 @@ export class Gameplay {
     const cp = Math.cos(h.camPitch), sp = Math.sin(h.camPitch);
     const sy = Math.sin(h.camYaw), cy = Math.cos(h.camYaw);
     const fx = -sy * cp, fy = sp, fz = -cy * cp;
-    const targetY = h.y + h.model.cameraY * h.scale;
+    // Aim at the vertical middle of the full rig so head and feet both stay
+    // comfortably inside the third-person frame at every zoom level.
+    const targetY = h.y + h.model.height * 0.5 * h.scale;
     let cx = h.x - fx * h.camDist;
     let cyy = targetY - fy * h.camDist;
     const cz = h.z - fz * h.camDist;
